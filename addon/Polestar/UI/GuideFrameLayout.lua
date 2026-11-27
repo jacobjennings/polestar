@@ -453,9 +453,10 @@ ns.UI.GuideFrame.Part(function(GF)
 
 	local function placeBars(showFoot)
 		local flip = barsBottom()
+		local viewport = fit.scrollBody and GF.bodyScroll or body
 		strip:ClearAllPoints()
 		nav:ClearAllPoints()
-		body:ClearAllPoints()
+		viewport:ClearAllPoints()
 		foot:ClearAllPoints()
 		band:ClearAllPoints()
 		strip.Rule:ClearAllPoints()
@@ -474,11 +475,11 @@ ns.UI.GuideFrame.Part(function(GF)
 			foot:SetPoint("BOTTOMRIGHT", nav, "TOPRIGHT", 0, 0)
 			if fit.follow then
 				-- The goals sit on the bar, the free room above them.
-				body:SetPoint("BOTTOMLEFT", foot, "TOPLEFT", 0, 0)
-				body:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 0)
+				viewport:SetPoint("BOTTOMLEFT", foot, "TOPLEFT", 0, 0)
+				viewport:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 0)
 			else
-				body:SetPoint("TOPLEFT", F, "TOPLEFT", 0, 0)
-				body:SetPoint("TOPRIGHT", F, "TOPRIGHT", 0, 0)
+				viewport:SetPoint("TOPLEFT", F, "TOPLEFT", 0, 0)
+				viewport:SetPoint("TOPRIGHT", F, "TOPRIGHT", 0, 0)
 			end
 			band:SetPoint("BOTTOMLEFT", F, "BOTTOMLEFT", 1, 1)
 			band:SetPoint("BOTTOMRIGHT", F, "BOTTOMRIGHT", -1, 1)
@@ -491,16 +492,16 @@ ns.UI.GuideFrame.Part(function(GF)
 			foot:SetPoint("BOTTOMRIGHT", F, "BOTTOMRIGHT", 0, 0)
 			if fit.follow and ns.Get("ui.growUp") then
 				-- The goals sit on the bar at the pinned bottom edge, the free room above them.
-				body:SetPoint("BOTTOMLEFT", foot, "TOPLEFT", 0, 0)
-				body:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 0)
+				viewport:SetPoint("BOTTOMLEFT", foot, "TOPLEFT", 0, 0)
+				viewport:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 0)
 			else
-				body:SetPoint("TOPLEFT", nav, "BOTTOMLEFT", 0, 0)
-				body:SetPoint("TOPRIGHT", nav, "BOTTOMRIGHT", 0, 0)
+				viewport:SetPoint("TOPLEFT", nav, "BOTTOMLEFT", 0, 0)
+				viewport:SetPoint("TOPRIGHT", nav, "BOTTOMRIGHT", 0, 0)
 				if fit.follow then
 					-- The bar right under the last goal, the free room below it.
 					foot:ClearAllPoints()
-					foot:SetPoint("TOPLEFT", body, "BOTTOMLEFT", 0, 0)
-					foot:SetPoint("TOPRIGHT", body, "BOTTOMRIGHT", 0, 0)
+					foot:SetPoint("TOPLEFT", viewport, "BOTTOMLEFT", 0, 0)
+					foot:SetPoint("TOPRIGHT", viewport, "BOTTOMRIGHT", 0, 0)
 				end
 			end
 			band:SetPoint("TOPLEFT", F, "TOPLEFT", 1, -1)
@@ -716,6 +717,7 @@ ns.UI.GuideFrame.Part(function(GF)
 		-- free room goes past the bar (fit.follow).
 		fit.fixedH = GF.live and ns.Get("ui.heightMode") == "fixed" or false
 		fit.follow = showFoot and fit.fixedH and ns.Get("ui.footAt") ~= "edge" or false
+		fit.cap, fit.scrollBody = nil, false
 		if fit.from then
 			-- Past the cap (or the top of the screen with Grow upward), the goals
 			-- area gives up the difference and scrolls.
@@ -733,11 +735,20 @@ ns.UI.GuideFrame.Part(function(GF)
 				-- screen the window ends exactly on it (#666).
 				fit.snap = cap <= (fit.limit or math.huge)
 				fit.room = min(cap, fit.limit or math.huge) - (fit.outer + y - content)
+				-- When the height setting is the tighter limit and the panels
+				-- leave too little room for the goals, scroll the whole body.
+				-- Custom layouts keep their own placement and sizing.
+				if GF.live and fit.snap and not Theme.LayoutId() then
+					fit.cap = max(fit.outer + GF.MIN_BODY_H, cap)
+					fit.scrollBody = fit.room < min(content, CARD.minView)
+				end
 			else
 				fit.room = math.huge
 			end
+			GF.ScrollBody(fit.scrollBody)
 			fitGoals()
 		else
+			GF.ScrollBody(false)
 			sizeWindow(y)
 		end
 		placeBars(showFoot)

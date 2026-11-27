@@ -13,7 +13,8 @@
 --                  out here: 7 kills and items", "✓ Gazrog"); a click lists
 --                  its goals in place. The persons already done share one
 --                  "✓" line. The goals scroll inside a height cap
---                  (ui.maxHeight, a share of the screen); "Show the whole
+--                  (ui.maxHeight, a share of the screen), or with the rest
+--                  of the body when the other panels fill it. "Show the whole
 --                  step" (ui.wholeStep) lists every goal as before. A done
 --                  step (viewed with Prev) lists all its goals.
 --                  The author's tip, collapsed to one line.
@@ -1141,11 +1142,47 @@ GF.Part(function(GF)
 	-- lines at the bars; at least MIN_BODY_H of it stays.
 	local MIN_BODY_H = 40
 	GF.MIN_BODY_H = MIN_BODY_H -- the step browser keeps it too (GuideFrameLayout.lua)
+	local function scrollBody(enabled)
+		local scroll = GF.bodyScroll
+		if enabled and not scroll then
+			scroll = W.Scroll(F)
+			scroll.Bar:SetFrameLevel(F:GetFrameLevel() + 10)
+			scroll.psOnScroll = function()
+				if UI.NameTargets then UI.NameTargets.Refresh() end
+			end
+			GF.bodyScroll = scroll
+		end
+		if not scroll then return end
+		local parent = enabled and scroll.Child or F
+		if body:GetParent() == parent then return end
+		body:ClearAllPoints()
+		body:SetParent(parent)
+		if enabled then
+			if body.SetClipsChildren then body:SetClipsChildren(false) end
+			body:SetAllPoints(scroll.Child)
+			scroll:Show()
+		else
+			scroll:Hide()
+			W.ScrollTo(scroll, 0)
+		end
+	end
+
 	-- `pad`: room the window keeps past its content (Fixed with the bar under the last goal, fit.follow).
 	local function sizeWindow(y, pad)
 		local natural = floor(fit.outer + y + (pad or 0) + 0.5)
 		local height, limit = natural, fit.limit
 		if limit and natural > limit then height = max(floor(limit), floor(fit.outer + MIN_BODY_H + 0.5)) end
+		if fit.scrollBody then
+			height = min(height, floor(fit.cap))
+			local scroll = GF.bodyScroll
+			local viewH = height - fit.outer
+			scroll.Child:SetWidth(F:GetWidth())
+			scroll:SetHeight(viewH)
+			W.SetScrollContent(scroll, y, viewH)
+			scroll:EnableMouseWheel(y > viewH)
+			F:SetHeight(height)
+			return
+		end
 		local cut = height < natural
 		if body.SetClipsChildren then body:SetClipsChildren(cut) end
 		body:SetHeight(max(1, cut and height - fit.outer or y))
@@ -1230,9 +1267,8 @@ GF.Part(function(GF)
 		-- so the cap never cuts a line in half (a wrapped goal's second line
 		-- half hidden under the tip, the window looking finished while a goal
 		-- is out of sight). The bottom of the last item that fits; when that is
-		-- under CARD.minView, the floor (which already outranks the cap) grows to
-		-- the bottom of the item the cap cuts, unless that passes the cap by more
-		-- than the floor itself: then the cap stays and the item scrolls.
+	-- under CARD.minView, the live window keeps the cap and the item scrolls.
+	-- Custom layouts and previews may grow to the bottom of that item.
 		-- Of the item bottoms that fit, the last from which the last scroll stop
 		-- (the content less the view) is an item's top too is taken, so the
 		-- wheel's last stop starts on a whole row as well (#1066); when none of
@@ -1248,6 +1284,7 @@ GF.Part(function(GF)
 			if fits == n then return limit end
 			local down = fits > 0 and sums[fits] or 0
 			if down < CARD.minView - 0.5 then
+				if fit.cap then return limit end
 				local cut = sums[fits + 1]
 				return cut <= limit + CARD.minView and cut or limit
 			end
@@ -1271,17 +1308,22 @@ GF.Part(function(GF)
 		-- only to the content, and settles on the next layout after the folds.
 		function fitGoals()
 			local content = contentHeight()
-			local limit = max(CARD.minView, fit.room)
+			local limit = max(fit.cap and 0 or CARD.minView, fit.room)
 			local viewH, pad = min(content, limit), 0
 			-- Fixed (ui.heightMode): the view fills the room up to the height, the
 			-- step short or not; with the bar under the last goal (fit.follow) the
 			-- window keeps that room past it instead. The height is the player's:
 			-- no whole-item trim.
-			if fit.fixedH and fit.room < math.huge then
+			if fit.scrollBody then
+				-- One scroll area at a time. The goals are part of the body's content.
+				goals.psWhole = false
+				viewH = content
+			elseif fit.fixedH and fit.room < math.huge then
 				goals.psWhole = false
 				if fit.follow then pad = limit - viewH else viewH = limit end
 			elseif fold.n > 0 and goals.psWhole then
 				viewH = min(content, goals.psViewH)
+				if fit.cap then viewH = min(viewH, limit) end
 			else
 				goals.psWhole = fit.snap and content > limit + 0.5 or false
 				if goals.psWhole then viewH = wholeItems(limit, content) end
@@ -1321,6 +1363,11 @@ GF.Part(function(GF)
 
 		-- Scroll the goals area to `to` (clamped), gliding there unless `snap`.
 		local function scrollTo(to, snap)
+			if fit.scrollBody then
+				local scroll = GF.bodyScroll
+				if to ~= scroll:GetVerticalScroll() then W.ScrollTo(scroll, to) end
+				return
+			end
 			local cur = goals:GetVerticalScroll()
 			local last = max(0, (goals.psContentH or 0) - (goals.psViewH or 0))
 			to = min(last, max(0, to))
@@ -1350,42 +1397,52 @@ GF.Part(function(GF)
 		-- summary line just opened ("Then: …"); its line and the goals under it
 		-- come into sight instead, the line kept at the top when they do not fit.
 		function followCurrent(top, opened)
-			if not goals.psOver then
+			local scroll, origin = goals, 0
+			if fit.scrollBody then
+				-- Leave a player reading a panel where they scrolled until the
+				-- focus changes or they explicitly open a summary.
+				if not (top or opened) then return end
+				scroll = GF.bodyScroll
+				local _, _, _, _, goalOffset = goals:GetPoint(1)
+				origin = fit.top - (goalOffset or 0)
+			elseif not goals.psOver then
 				if goals:GetVerticalScroll() ~= 0 then W.ScrollTo(goals, 0) end
 				return
 			end
 			if top then
 				Anim.Stop(goals, "value")
-				W.ScrollTo(goals, 0)
+				W.ScrollTo(scroll, 0)
 			end
-			local to = goals:GetVerticalScroll()
+			local viewH = fit.scrollBody and scroll.psView or goals.psViewH
+			local to = scroll:GetVerticalScroll() - origin
 			for i = 1, opened and area.n or 0 do
 				local o = area.items[i]
 				if not o.psGoal and o.psKey == opened then
-					local y, h, viewH = itemTop(o), area.h[i], goals.psViewH
+					local y, h = itemTop(o), area.h[i]
 					for j = i + 1, area.n do
 						if not area.items[j].psGoal then break end
 						h = h + area.h[j]
 					end
 					if y + h > to + viewH then to = y + h - viewH end
 					if y < to then to = y end
-					scrollTo(to, false)
+					scrollTo(to + origin, false)
 					return
 				end
 			end
 			for i = 1, area.n do
 				local o = area.items[i]
 				if o.psGoal and view and o.psGoal.index == view.current and not o.psFold then
-					local y, h, viewH = itemTop(o), area.h[i], goals.psViewH
+					local y, h = itemTop(o), area.h[i]
 					if y < to then
 						to = y
 					elseif y + h > to + viewH then
 						to = y + h - viewH
+						if fit.scrollBody then to = min(y, to) end
 					end
 					break
 				end
 			end
-			scrollTo(to, false)
+			scrollTo(to + origin, false)
 		end
 
 		-- Whether item `f` shows whole in the goals area (scrolled into sight).
@@ -4007,7 +4064,13 @@ GF.Part(function(GF)
 			UI.NameTargets.Bind(F, function()
 				local entries = {}
 				if state ~= "steps" or not view then return entries end
-				if person:IsShown() and focusGroup and focusGroup.kind == "npc" then
+				local viewport = fit.scrollBody and GF.bodyScroll or body
+				local bb, bt = viewport:GetBottom(), viewport:GetTop()
+				local function inside(frame)
+					local bottom, top = frame:GetBottom(), frame:GetTop()
+					return bottom and top and bb and bt and bottom >= bb - 0.5 and top <= bt + 0.5
+				end
+				if person:IsShown() and focusGroup and focusGroup.kind == "npc" and (not fit.scrollBody or inside(person)) then
 					entries[#entries + 1] = { owner = person, region = person.Name,
 						goal = { t = "talk", npc = focusGroup.npc, npcName = focusGroup.name } }
 				end
@@ -4017,7 +4080,7 @@ GF.Part(function(GF)
 				for _, row in ipairs(rows) do
 					-- Not a row scrolled out of sight (a folding row keeps its
 					-- target until the fold lands and the card refills).
-					if row:IsShown() and row.psGoal and inSight(row) then
+					if row:IsShown() and row.psGoal and inSight(row) and (not fit.scrollBody or inside(row)) then
 						entries[#entries + 1] = { owner = row, region = row, wholeRow = true, goal = row.psGoal, right = true,
 							controls = { row.Check, row.Skip, row.Alt, row.psGearPick },
 							raw = raw and raw.goals and raw.goals[row.psGoal.index] }
@@ -4028,11 +4091,9 @@ GF.Part(function(GF)
 				-- Only a row whole inside the body: a window kept on the screen
 				-- clips its lower lines (sizeWindow).
 				local here = GF.here
-				local bb, bt = body:GetBottom(), body:GetTop()
 				for _, r in ipairs(here and here:IsShown() and here.Rows or {}) do
 					local v = r.psView
-					local rb, rt = r:GetBottom(), r:GetTop()
-					if r:IsShown() and v and r.psAt and rb and bb and rb >= bb - 0.5 and rt <= bt + 0.5 then
+					if r:IsShown() and v and r.psAt and inside(r) then
 						entries[#entries + 1] = { owner = r, region = r, wholeRow = true, goal = v, right = true,
 							controls = { r.Close }, raw = E and E.AlongGoal and E.AlongGoal(v.step, v.index) or nil }
 					end
@@ -4204,6 +4265,7 @@ GF.Part(function(GF)
 	GF.Engine, GF.Derived, GF.Compact, GF.Transparent, GF.PlaceCheck = Engine, Derived, compact, transparent, placeCheck
 	GF.TwoLines, GF.MeasureRow, GF.UpcomingOpen = twoLines, measureRow, upcomingOpen
 	GF.ContentHeight, GF.FitGoals, GF.SizeWindow, GF.ResetModel = contentHeight, fitGoals, sizeWindow, resetModel
+	GF.ScrollBody = scrollBody
 	GF.AnchorSkip, GF.WhenReady = anchorSkip, whenReady
 	GF.area, GF.fit, GF.texts, GF.chrome = area, fit, texts, chrome
 	function GF.ReadMetrics()

@@ -75,6 +75,48 @@ test('the default (Follows the step) is as before: the slider sets the cap and a
 	assert.ok(s.h < s.cap - 100, 'a short step keeps the window short: ' + JSON.stringify(s));
 });
 
+test('Grow upward keeps a long expanded tip within the height and lets the whole body scroll (#3007)', () => {
+	const [expanded, scrolled, fixed, collapsed] = run(`
+		uistub.guides["test/durotar"].steps[1].note = string.rep("Look for the trail past the ridge. ", 90)
+		Polestar.Set("ui.growUp", true)
+		Polestar.Set("ui.barsBottom", true)
+		Polestar.Set("ui.pos", { 100, 200 })
+		Polestar.Set("ui.maxHeight", 0.3)
+		Polestar.Set("ui.notesOpen", true)
+		local scroll = GF.bodyScroll
+		local function snap()
+			local point, anchor = GF.parts.nav:GetPoint(1)
+			return { h = F:GetHeight(), cap = GF.CapHeight() - CT.Reserved(),
+				scroll = scroll and scroll:IsShown() or false, goalsScroll = goals.psOver,
+				tip = GF.parts.tip:IsShown(), point = point, navOnStrip = anchor == GF.parts.strip }
+		end
+		emit(snap())
+		if scroll then
+			local before = scroll:GetVerticalScroll()
+			for i = 1, 100 do stub.RunScript(scroll, "OnMouseWheel", -1) end
+			emit({ before = before, offset = scroll:GetVerticalScroll(), range = scroll.psContent - scroll.psView })
+		else
+			emit({})
+		end
+		Polestar.Set("ui.heightMode", "fixed")
+		emit(snap())
+		Polestar.Set("ui.notesOpen", false)
+		emit(snap())`);
+	assert.ok(expanded.h <= expanded.cap + 0.5, JSON.stringify(expanded));
+	assert.equal(expanded.tip, true);
+	assert.equal(expanded.scroll, true);
+	assert.equal(expanded.goalsScroll, false);
+	assert.equal(expanded.point, 'BOTTOMLEFT');
+	assert.equal(expanded.navOnStrip, true);
+	assert.ok(scrolled.offset > scrolled.before, JSON.stringify(scrolled));
+	assert.equal(scrolled.offset, scrolled.range, 'the end of the expanded content is reachable');
+	assert.equal(fixed.h, fixed.cap);
+	assert.equal(fixed.scroll, true);
+	assert.equal(collapsed.h, collapsed.cap);
+	assert.equal(collapsed.scroll, false);
+	assert.equal(collapsed.goalsScroll, true);
+});
+
 test('Fixed: the window is the height, for a short step and a long one, and follows a new height', () => {
 	const [shortStep, tall, longStep] = run(`
 		Polestar.Set("ui.heightMode", "fixed")
