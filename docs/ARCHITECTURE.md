@@ -312,6 +312,24 @@ along: what was passed in the old step (its goals from LegacySteps.lua) is
 passed in the new steps of the stretch it became (`Own.carryGone`). A save
 from before `ownShapes` existed counts a version change as an update of each
 of its guides once, as before, and keeps its passes.
+The player's place is read in the save's order too (#3464, #3465):
+`Own.noteAdded` keeps each step's number in the saved route (`added.oldAt`:
+only a step whose key is unique in the save and in the guide), where the save
+first offered each quest (`oldOffers`) and the goals the player ticked
+(`ticked`). The first placement (`anchorStep`) takes the furthest step in the
+saved order with quest progress or a tick, or the last quest progress when
+that is further. A step the ordered match kept that now stands before that
+place but came after it in the save is moved work: it passes like one the
+update added (`added.relocated`). A feeder step the save holds has a key in
+no list: `Own.savedFeeders` hashes the quest subsets of the guides leading
+here, and their rows in LegacySteps.lua, against the keys the save has left,
+so its stretch reads as the feeder's goals, not as unknown. A travel step
+behind that place whose key the save had passes by its position, not its key
+(a zone's walks can share one), whatever quest work follows it. The pass
+stores where the route resumes (`gone.resume`, a step of the guide as
+registered): the planner puts a prerequisite back as a feeder only from
+there on (`Own.feederPlan`). While an update's note is pending, placement
+waits for the quest log.
 A saved tab of a leveling guide that kept fewer than half of those steps
 (`Own.reworked`, a step planned from one the guide still has counting as
 kept: an update reused the id for another part of the route, as

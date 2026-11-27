@@ -738,3 +738,105 @@ emit({{ live = E.GetLiveStep() or false, copy = E.GetStepView(3).status }})"#
 	assert_eq!(out["live"], 5, "at 103's hand-in, where the player was: {out}");
 	assert_eq!(out["copy"], "na", "the update's repeated accept passes behind the player: {out}");
 }
+
+fn run_saved_route(old: &[&str], steps: &str, setup: &str, script: &str) -> Value {
+	let keys = old.iter().map(|part| format!("h({part:?})")).collect::<Vec<_>>().join(", ");
+	let saved = format!(
+		r#"{}
+PolestarCharDB = {{ schema = 1, tabs = {{ "test/up" }}, activeTab = 1, shapes = {{ ["test/up"] = "old" }},
+	stepKeys = {{ ["test/up"] = {{ {keys} }} }} }}"#,
+		HASH.lines().next().unwrap()
+	);
+	emitted(&RunAddon {
+		stubs: vec!["stub_world.lua"],
+		before: WORLD.to_string(),
+		addons: vec![Addon::files("Polestar", &["Core/Core.xml"])],
+		saved: vec![("Polestar".to_string(), saved)],
+		login: false,
+		script: format!(
+			r#"{TEST_PACK}
+{TEST_SOURCE}
+local M = 1429
+local function a(q, x, pre) return {{ t = "accept", quest = q, title = "Quest " .. q, map = M, x = x or 50, y = 50, pre = pre }} end
+local function t(q, x) return {{ t = "turnin", quest = q, title = "Quest " .. q, map = M, x = x or 50, y = 50 }} end
+local function walk(x) return {{ t = "goto", map = M, x = x, y = 50 }} end
+local function step(title, ...) return {{ title = title, goals = {{ ... }} }} end
+Polestar.RegisterGuide({{ id = "test/up", pack = "test", title = "Upgraded", faction = "Alliance", minLevel = 1, maxLevel = 20, steps = {{
+	{steps}
+}} }})
+Polestar.LegacyStepsLoad = function() return {{}} end
+{setup}
+local E = Polestar.Engine
+stub.login(); stub.advance(0.25)
+stub.fire("QUEST_LOG_UPDATE"); stub.advance(11)
+local g = E.GetGuide()
+{script}"#
+		),
+	})
+	.remove(0)
+}
+
+#[test]
+fn a_step_moved_behind_saved_progress_passes_even_when_the_ordered_match_kept_it_3464() {
+	// The common subsequence keeps 108 and drops the pickup for 103, although 103 is in the log and
+	// the character had not yet reached 108 in the saved order.
+	let out = run_saved_route(
+		&["accept:100", "turnin:100", "accept:102", "turnin:102", "accept:103", "accept:108", "turnin:103", "turnin:108", "accept:110"],
+		r#"step("Start", a(100)), step("Hand in 100", t(100)), step("Take 102", a(102)), step("Hand in 102", t(102)),
+	step("Moved", a(108)), step("Take 103", a(103)), step("Hand in 103", t(103)), step("Hand in 108", t(108)), step("Ahead", a(110))"#,
+		"",
+		r#"emit({ live = E.GetLiveStep(), moved = E.GetStepView(5).status, ahead = E.GetStepView(9).goals[1].status })"#,
+	);
+	assert_eq!(out, json!({ "live": 7, "moved": "na", "ahead": "pending" }));
+}
+
+#[test]
+fn a_completed_feeder_subset_in_the_save_does_not_hide_an_update_s_changes_3465() {
+	let out = run_saved_route(
+		&["accept:100", "turnin:100", "turnin:121", "accept:102", "turnin:102", "accept:103", "turnin:103"],
+		r#"step("Start", a(100)), step("Hand in 100", t(100)), step("New pickup", a(108)), step("Take 102", a(102)),
+	step("Hand in 102", t(102)), step("Take 103", a(103)), step("Hand in 103", t(103))"#,
+		r#"stub.world.complete({ 121 })
+Polestar.RegisterGuide({ id = "test/earlier", pack = "test", title = "Earlier", faction = "Alliance", minLevel = 1, maxLevel = 10,
+	next = "test/up", steps = { step("Earlier stop", t(119), t(118)) } })
+-- The source visit changed too. Its old released key had another quest alongside the feeder.
+local p = "turnin:121,turnin:118"
+local h = 5381
+for i = 1, #p do h = (h * 33 + p:byte(i)) % 4294967296 end
+Polestar.LegacyStepsLoad = function() return { ["test/earlier"] = { [h] = p } } end"#,
+		r#"emit({ live = E.GetLiveStep(), pickup = E.GetStepView(3).status })"#,
+	);
+	assert_eq!(out, json!({ "live": 7, "pickup": "na" }));
+}
+
+#[test]
+fn travel_behind_saved_progress_passes_even_when_the_hand_in_after_it_is_open_3465() {
+	let out = run_saved_route(
+		&["accept:100", "turnin:100", "accept:103", "goto:1429", "turnin:103", "accept:102", "turnin:102", "goto:1429"],
+		r#"step("Start", a(100)), step("Hand in 100", t(100)), step("Take 103", a(103)),
+	step("Crossing behind", walk(10)), step("Hand in 103", t(103)), step("Take 102", a(102)),
+	step("Hand in 102", t(102)), step("Crossing ahead", walk(90)), step("New ahead", a(110, 90))"#,
+		"",
+		r#"emit({ live = E.GetLiveStep(), behind = E.GetStepView(4).status, ahead = E.GetStepView(8).goals[1].status })"#,
+	);
+	assert_eq!(out, json!({ "live": 5, "behind": "done", "ahead": "pending" }));
+}
+
+#[test]
+fn a_replanned_feeder_opens_the_pickup_from_the_remaining_route_3464() {
+	let out = run_saved_route(
+		&["accept:100", "turnin:100", "accept:102", "turnin:102", "accept:103", "turnin:103"],
+		r#"step("Start", a(100)), step("Hand in 100", t(100)), step("Take 102", a(102, 52)), step("Hand in 102", t(102, 52)),
+	step("Take 103", a(103, 52)), step("Hand in 103", t(103, 52)), step("Needs 111", a(112, 52, { 111 })),
+	step("Hand in 112", t(112, 52))"#,
+		r#"Polestar.RegisterGuide({ id = "test/earlier", pack = "test", title = "Earlier", faction = "Alliance", minLevel = 1, maxLevel = 10,
+	next = "test/up", steps = { step("Feeder visit", a(111), t(111)) } })"#,
+		r#"local feed, pickup
+for i, st in ipairs(g.steps) do
+	if st.feeder then feed = i end
+	if st.title == "Needs 111" then pickup = i end
+end
+emit({ live = E.GetLiveStep(), feed = feed, pickup = pickup, feeder = feed and E.GetStepView(feed).goals[1].status })"#,
+	);
+	assert_eq!(out, json!({ "live": 6, "feed": 7, "pickup": 8, "feeder": "pending" }));
+}
