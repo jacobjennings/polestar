@@ -50,10 +50,18 @@ F.GetTop = function() return 1080 end
 local function short() uistub.setGuide("test/class/warlock", 1); stub.advance(1) end
 `;
 
-function run(script) {
+function run(script, { nameTargets = false } = {}) {
+	const files = ['Core/Core.xml', 'Theme/Theme.xml', 'UI/UI.xml'];
+	const stubs = ['stub_ui.lua'];
+	if (nameTargets) {
+		files.push('QoL/QoL.xml');
+		stubs.push('stub_qol.lua');
+	}
 	return runAddon({
-		stubs: ['stub_ui.lua'],
-		addons: [{ name: 'Polestar', files: ['Core/Core.xml', 'Theme/Theme.xml', 'UI/UI.xml'] }],
+		stubs,
+		addons: [{ name: 'Polestar', files }],
+		// The secure holder stays visible out of combat in this geometry case.
+		before: nameTargets ? 'function RegisterStateDriver() end' : '',
 		script: PRE + script,
 	}).emitted;
 }
@@ -115,6 +123,207 @@ test('Grow upward keeps a long expanded tip within the height and lets the whole
 	assert.equal(collapsed.h, collapsed.cap);
 	assert.equal(collapsed.scroll, false);
 	assert.equal(collapsed.goalsScroll, true);
+});
+
+const BODY_SCROLL = `
+	local step = uistub.guides["test/durotar"].steps[1]
+	step.note = string.rep("Look for the trail past the ridge. ", 45)
+	Polestar.Set("ui.growUp", false)
+	Polestar.Set("ui.barsBottom", false)
+	Polestar.Set("ui.pos", { 100, 1000 })
+	Polestar.Set("ui.maxHeight", 0.3)
+	Polestar.Set("ui.notesOpen", true)
+	local parts, scroll = GF.parts, GF.bodyScroll
+`;
+
+test('a class quest card and a scrolling guide body share Maximum height', () => {
+	const [before, shown, dismissed] = run(`${BODY_SCROLL}
+		F.GetBottom = function(self) return self:GetTop() - self:GetHeight() end
+		uistub.player.level = 1 -- Only the card explicitly shown below should open.
+		Polestar.Set("toasts.headsup.place", "below")
+		local function snap()
+			return { height = F:GetHeight(), cap = GF.CapHeight(), reserved = CT.Reserved(),
+				scroll = scroll and scroll:IsShown() or false,
+				view = scroll and scroll.psView, goalsScroll = goals.psOver }
+		end
+		emit(snap())
+		CT.Show(1506)
+		stub.advance(1)
+		local out = snap()
+		local _, anchor, _, _, y = CT.frame:GetPoint(1)
+		out.onWindow = anchor == F
+		out.cardAndGap = CT.frame:GetHeight() - y
+		emit(out)
+		CT.frame.Later:Click()
+		stub.advance(1)
+		emit(snap())`);
+	assert.equal(before.height, before.cap);
+	assert.equal(shown.onWindow, true);
+	assert.ok(shown.reserved > 0);
+	assert.equal(shown.reserved, shown.cardAndGap);
+	assert.equal(shown.height + shown.reserved, shown.cap);
+	assert.equal(shown.view, before.view - shown.reserved);
+	assert.equal(shown.scroll, true);
+	assert.equal(shown.goalsScroll, false);
+	assert.deepEqual(dismissed, before);
+});
+
+test('with Grow upward off and bars on top, the body viewport scrolls below the navigator', () => {
+	const [out] = run(`${BODY_SCROLL}
+		local pin = F:GetPoint(1)
+		local strip, stripTo, stripEdge = parts.strip:GetPoint(1)
+		local nav, navTo, navEdge = parts.nav:GetPoint(1)
+		local vp, vpTo, vpEdge = scroll:GetPoint(1)
+		local _, _, _, _, pinY = F:GetPoint(1)
+		stub.RunScript(scroll, "OnMouseWheel", -1)
+		local _, _, _, _, afterY = F:GetPoint(1)
+		emit({ pin = pin, sameY = pinY == afterY, height = F:GetHeight(), cap = GF.CapHeight(),
+			strip = { strip, stripTo == F, stripEdge }, nav = { nav, navTo == parts.strip, navEdge },
+			viewport = { vp, vpTo == parts.nav, vpEdge }, offset = scroll:GetVerticalScroll(),
+			bodyInViewport = parts.body:GetParent() == scroll.Child })`);
+	assert.equal(out.pin, 'TOPLEFT');
+	assert.equal(out.sameY, true);
+	assert.equal(out.height, out.cap);
+	assert.deepEqual(out.strip, ['TOPLEFT', true, 'TOPLEFT']);
+	assert.deepEqual(out.nav, ['TOPLEFT', true, 'BOTTOMLEFT']);
+	assert.deepEqual(out.viewport, ['TOPLEFT', true, 'BOTTOMLEFT']);
+	assert.equal(out.bodyInViewport, true);
+	assert.ok(out.offset > 0);
+});
+
+test('Fixed puts the progress bar under the scrolling viewport when footAt is goals', () => {
+	const [follow, edge, shortStep] = run(`${BODY_SCROLL}
+		Polestar.Set("guideWindow.progress", true)
+		Polestar.Set("ui.heightMode", "fixed")
+		local function snap()
+			local p, to, rp = parts.foot:GetPoint(1)
+			return { shown = parts.foot:IsShown(), point = p, edge = rp, onViewport = to == scroll, onWindow = to == F,
+				height = F:GetHeight(), cap = GF.CapHeight(), scroll = scroll:IsShown(), goalsScroll = goals.psOver }
+		end
+		Polestar.Set("ui.footAt", "goals")
+		stub.RunScript(scroll, "OnMouseWheel", -1)
+		emit(snap())
+		Polestar.Set("ui.footAt", "edge")
+		emit(snap())
+		step.note, step.goals = nil, { busy[1] }
+		Polestar.Set("ui.footAt", "goals")
+		uistub.update()
+		local p, to, rp = parts.foot:GetPoint(1)
+		local strip = parts.strip:IsShown() and parts.strip:GetHeight() or 0
+		emit({ point = p, onBody = to == parts.body, edge = rp, height = F:GetHeight(), cap = GF.CapHeight(),
+			scroll = scroll:IsShown(), tail = F:GetHeight() - strip - parts.nav:GetHeight() - parts.foot:GetHeight() - parts.body:GetHeight() })`);
+	assert.equal(follow.shown, true);
+	assert.equal(follow.height, follow.cap);
+	assert.equal(follow.scroll, true);
+	assert.equal(follow.goalsScroll, false);
+	assert.deepEqual([follow.point, follow.onViewport, follow.edge], ['TOPLEFT', true, 'BOTTOMLEFT']);
+	assert.deepEqual(edge, { ...follow, point: 'BOTTOMLEFT', onViewport: false, onWindow: true });
+	assert.deepEqual([shortStep.point, shortStep.onBody, shortStep.edge], ['TOPLEFT', true, 'BOTTOMLEFT']);
+	assert.equal(shortStep.height, shortStep.cap);
+	assert.equal(shortStep.scroll, false);
+	assert.ok(shortStep.tail > 0, JSON.stringify(shortStep));
+});
+
+test('only whole rows in the scrolling body get name targets', () => {
+	const [initial, moved] = run(`${BODY_SCROLL}
+		-- The client stub records anchors without solving them. Resolve the
+		-- rows against the real card offsets and the live body scroll position.
+		local function place(row)
+			function row:GetTop()
+				local _, _, _, _, goalsY = goals:GetPoint(1)
+				return scroll:GetTop() + parts.card.psAnchor[5] + goalsY
+					- GF.ItemTop(self) + scroll:GetVerticalScroll()
+			end
+			function row:GetBottom() return self:GetTop() - self:GetHeight() end
+			function row:GetWidth() return F:GetWidth() end
+		end
+		local items = GF.CardItems()
+		for _, row in ipairs(items) do place(row) end
+		local first, second, last = items[1], items[2], items[#items]
+		local NT = Polestar.UI.NameTargets
+		local function target(row)
+			for _, button in ipairs(NT.buttons) do
+				if button.psOwner == row and button:IsVisible() then return true end
+			end
+			return false
+		end
+		local function snap()
+			return { first = target(first), second = target(second), last = target(last),
+				partial = first:GetTop() > scroll:GetTop() and first:GetBottom() < scroll:GetTop() }
+		end
+		Polestar.Set("qol.guideNameTarget", true)
+		Polestar.Widgets.ScrollTo(scroll, 0)
+		emit(snap())
+		Polestar.Widgets.ScrollTo(scroll, scroll:GetTop() - first:GetTop() + first:GetHeight() / 2)
+		emit(snap())`, { nameTargets: true });
+	assert.deepEqual(initial, { first: true, second: true, last: false, partial: false });
+	assert.deepEqual(moved, { first: false, second: true, last: false, partial: true });
+});
+
+test('a progress update keeps manual body scroll until the step focus moves', () => {
+	const [reading, refreshed, focused] = run(`${BODY_SCROLL}
+		uistub.player.level = 1
+		table.insert(busy, G("talk", { verb = "Talk to", subject = "Ophek", subjectKind = "npc",
+			npc = 3294, npcName = "Ophek", status = "active" }))
+		uistub.update()
+		for i = 1, 100 do stub.RunScript(scroll, "OnMouseWheel", -1) end
+		emit(scroll:GetVerticalScroll())
+		busy[12].progress.cur = 1
+		uistub.update()
+		emit(scroll:GetVerticalScroll())
+		for i = 1, #busy - 1 do busy[i].optional = true end
+		uistub.update()
+		stub.advance(1)
+		local current
+		for _, item in ipairs(GF.CardItems()) do
+			if item.psGoal and item.psGoal.index == #busy then current = item end
+		end
+		local _, _, _, _, goalsY = goals:GetPoint(1)
+		local y = -parts.card.psAnchor[5] - goalsY + GF.ItemTop(current)
+		emit({ offset = scroll:GetVerticalScroll(), top = y, bottom = y + current:GetHeight(),
+			view = scroll.psView, scroll = scroll:IsShown(), current = current.psRowInfo.current })`);
+	assert.ok(reading > 0);
+	assert.equal(refreshed, reading);
+	assert.equal(focused.scroll, true);
+	assert.equal(focused.current, true);
+	assert.ok(focused.offset < refreshed);
+	assert.ok(focused.top >= focused.offset - 0.5, JSON.stringify(focused));
+	assert.ok(focused.bottom <= focused.offset + focused.view + 0.5, JSON.stringify(focused));
+});
+
+test('the body scrollbar stays visible while the guide is idle', () => {
+	const [out] = run(`${BODY_SCROLL}
+		uistub.player.level = 1
+		stub.RunScript(scroll, "OnMouseWheel", -1)
+		stub.advance(3)
+		emit({ shown = scroll.Bar:IsShown(), alpha = scroll.Bar:GetAlpha() })`);
+	assert.deepEqual(out, { shown: true, alpha: 1 });
+});
+
+test('a tall first whole item scrolls within the cap in the default layout', () => {
+	const [out] = run(String.raw`
+		local step = uistub.guides["test/durotar"].steps[1]
+		busy[1].note = string.rep("Look for tracks near the rocks.\n", 8)
+		step.note = string.rep("Follow the trail past the ridge.\n", 15)
+		Polestar.Set("ui.maxHeight", 1)
+		Polestar.Set("ui.notesOpen", true)
+		uistub.update()
+		local floor = GF.CARD.minView
+		local chrome = F:GetHeight() - goals.psContentH
+		-- Leave room for the goals floor, plus a few pixels, but less than
+		-- the first row's height so wholeItems has no whole row to snap to.
+		local room = floor + 2
+		Polestar.Set("ui.maxHeight", (chrome + room) / UIParent:GetHeight())
+		local item = GF.CardItems()[1]
+		emit({ height = F:GetHeight(), cap = GF.CapHeight(), first = item:GetHeight(), floor = floor,
+			room = room, actualRoom = GF.CapHeight() - chrome, goalsView = goals.psViewH,
+			goalsScroll = goals.psOver, bodyScroll = GF.bodyScroll and GF.bodyScroll:IsShown() or false })`);
+	assert.ok(Math.abs(out.actualRoom - out.room) < 0.5, JSON.stringify(out));
+	assert.ok(out.first > out.room && out.first <= out.room + out.floor, JSON.stringify(out));
+	assert.ok(out.height <= out.cap + 0.5, JSON.stringify(out));
+	assert.ok(Math.abs(out.goalsView - out.actualRoom) < 0.5, JSON.stringify(out));
+	assert.equal(out.goalsScroll, true);
+	assert.equal(out.bodyScroll, false);
 });
 
 test('Fixed: the window is the height, for a short step and a long one, and follows a new height', () => {
