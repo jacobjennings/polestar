@@ -9789,7 +9789,13 @@ Reading flow: `docs/DESIGN.md` ("Intent" and "The Guide Window").
   its scale and the UI scale count), less the class quest card's room while
   it shows above or below the window (`ClassToast.Reserved`, #1066), the goals
   area giving up the difference (never below 72 px), the header, the tip
-  and everything under the card staying whole. `ui.heightMode` (#1067):
+  and everything under the card staying whole. When the tip, the journey and
+  the other panels leave the goals less than 72 px, the live window's default
+  layout scrolls its whole body (the card and everything under it) between
+  the bars instead, so the window still ends at the height (`GF.bodyScroll`,
+  #3007); a custom layout, the settings preview, and a window the top of the
+  screen limits (Grow upward) keep the 72 px floor.
+  `ui.heightMode` (#1067):
   "fit" (Follows the step, the default) as above; "fixed" keeps the window
   at that height for a short step too (the progress bar under the last goal
   or, `ui.footAt` "edge", on the window's edge), resized by the grip; "auto"

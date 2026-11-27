@@ -1267,8 +1267,11 @@ GF.Part(function(GF)
 		-- so the cap never cuts a line in half (a wrapped goal's second line
 		-- half hidden under the tip, the window looking finished while a goal
 		-- is out of sight). The bottom of the last item that fits; when that is
-	-- under CARD.minView, the live window keeps the cap and the item scrolls.
-	-- Custom layouts and previews may grow to the bottom of that item.
+		-- under CARD.minView, the floor (which already outranks the cap) grows to
+		-- the bottom of the item the cap cuts, unless that passes the cap by more
+		-- than the floor itself: then the cap stays and the item scrolls. The
+		-- live window's default layout (fit.cap, #3007) never passes the cap: the
+		-- item scrolls.
 		-- Of the item bottoms that fit, the last from which the last scroll stop
 		-- (the content less the view) is an item's top too is taken, so the
 		-- wheel's last stop starts on a whole row as well (#1066); when none of
