@@ -3087,12 +3087,20 @@ function W.LayoutCompact(row, width)
 	row:SetWidth(width)
 	local h = row.psCompactH or COMPACT_H
 	local _, past = columnsAt(row, 0)
-	local labelW = min(BESIDE.COL, width - 2 * HALF_PAD - BESIDE.GAP - past)
+	-- In the Forever look, child slider labels stay indented but their
+	-- controls use the same column and layout breakpoint as the rows above.
+	local indent = 0
+	if row.psIndent and rawget(row, "Slider") and rawget(row, "ValueHit") then
+		local kit = Theme.Kit()
+		local layout = kit and kit.settingsLayout
+		if layout and layout.alignChildSliders then indent = row.psIndent end
+	end
+	local labelW = min(BESIDE.COL, width + indent - 2 * HALF_PAD - BESIDE.GAP - past)
 	local info = rawget(row, "Info")
 	local lw
 	if row.psAligned and labelW >= BESIDE.MIN then
-		layoutBeside(row, width, labelW)
-		lw = labelW
+		lw = labelW - indent
+		layoutBeside(row, width, lw)
 	else
 		-- Back on the 16 edge, should a wider layout have moved it.
 		if row.psAligned then compactControl(row, nil, true) end

@@ -140,6 +140,7 @@ local KITS = {
 		-- (the Settings panel sets its tabs 5 apart) and the first tab's left
 		-- side stands clear of the frame's line.
 		tabClear = 6, tabGap = 5,
+		settingsLayout = { legendInset = 8, alignChildSliders = true },
 		card = "common-button-list-small", cardHover = "common-button-list-small-hover", cardSelected = "common-button-list-small-selected",
 		rowLit = "common-button-list-small-selected",
 		status = { bg = "Legacy-Progressbar-BG", fill = "Legacy-Progressbar-Fill", frame = "Legacy-Progressbar-Frame" },

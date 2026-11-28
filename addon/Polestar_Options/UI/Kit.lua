@@ -671,11 +671,12 @@ end
 -- switch (a pill), "N changed" and Reset. The layout owns the shape; the
 -- border's gaps are thin strips of the card's own fill (the panel token)
 -- over the border line only, the rest the theme's own tokens and switch
--- colours.
+-- colours. In a look that insets the header, those strips are hidden.
 ---------------------------------------------------------------------------
 
 do
-	-- H: the header's height, centred on the card's top edge; INSET: from the
+	-- H: the header's height, centred on the card's top edge (a look with
+	-- settingsLayout.legendInset stands it that far inside the edge); INSET: from the
 	-- card's sides to a gap's edge; PAD: a gap's room either side of what it
 	-- holds; GAP: between the right side's widgets; EDGE: a gap's height, the
 	-- border line's thickness (Theme.Border draws 1 or 2); ROOM: the card's
@@ -775,7 +776,7 @@ do
 		local o = lg.psOpts or {}
 		local width = lg:GetWidth()
 		lg.Title:SetText(o.title or "")
-		lg.TitleGround:SetShown((o.title or "") ~= "")
+		lg.TitleGround:SetShown(not lg.psInset and (o.title or "") ~= "")
 		local n = o.count or 0
 		lg.Count:SetShown(n > 0)
 		lg.Reset:SetShown(n > 0 and o.onReset ~= nil)
@@ -804,7 +805,7 @@ do
 		lg.RightGround:ClearAllPoints()
 		lg.RightGround:SetPoint("TOPRIGHT", lg, "RIGHT", -LEGEND.INSET, 0)
 		lg.RightGround:SetSize(max(1, right), LEGEND.EDGE)
-		lg.RightGround:SetShown(placed)
+		lg.RightGround:SetShown(placed and not lg.psInset)
 		-- The title gives way to the right side, cut with an ellipsis.
 		local room = width - 2 * LEGEND.INSET - 2 * LEGEND.PAD - (placed and (right + LEGEND.GAP) or 0)
 		local tw = max(1, min(math.ceil(lg.Title:GetStringWidth()), room))
@@ -819,8 +820,6 @@ do
 	-- -> the frame (.Title, .Count, .Reset, .Pill; lg:Set(opts) again)
 	function W.LegendHeader(card, opts)
 		local lg = CreateFrame("Frame", nil, card)
-		lg:SetPoint("TOPLEFT", card, "TOPLEFT", 0, LEGEND.H / 2)
-		lg:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, LEGEND.H / 2)
 		lg:SetHeight(LEGEND.H)
 		lg:SetFrameLevel(card:GetFrameLevel() + 2)
 		-- The border's gaps under the title and the right side: the card's fill
