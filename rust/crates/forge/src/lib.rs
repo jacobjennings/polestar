@@ -1169,6 +1169,9 @@ pub fn build(o: &BuildOpts, log: &mut dyn FnMut(&str)) -> Result<Vec<StageRun>, 
 						None => Part::Text("public corrections only"),
 					},
 					Part::File(&data_root.join("data/crossings.json")),
+					// The walking maps the data build reads the standing zone from (#2875), by their
+					// PACK.json: it lists every file's sha256, so a repack changes it.
+					Part::File(&data_root.join("addon/Polestar_Nav/PACK.json")),
 					Part::Manifest(&data_root.join("data/sources")),
 					Part::Manifest(&data_root.join("data/recordings")),
 					Part::Manifest(&data_root.join("data/forever")),
