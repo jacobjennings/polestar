@@ -840,3 +840,40 @@ emit({ live = E.GetLiveStep(), feed = feed, pickup = pickup, feeder = feed and E
 	);
 	assert_eq!(out, json!({ "live": 6, "feed": 7, "pickup": 8, "feeder": "pending" }));
 }
+
+#[test]
+fn a_saved_view_on_a_changed_step_waits_for_the_quest_log_before_clearing_or_advancing() {
+	// No new step before the changed step, and the changed step is not skipped: before QUEST_LOG_UPDATE,
+	// the unpassed added accept (109) makes the provisional live step land on step 3 itself and makes
+	// stepDone(3) false. Once the quest log arrives and 109 passes behind the player, the saved view stays.
+	let guide = GUIDE.replace("\t{ title = \"New behind\", goals = { a(108, 40) } },\n", "");
+	assert_ne!(guide, GUIDE);
+	let out = emitted(&RunAddon {
+		stubs: vec!["stub_world.lua"],
+		before: WORLD.to_string(),
+		addons: vec![Addon::files("Polestar", &["Core/Core.xml"])],
+		saved: vec![("Polestar".to_string(), saved(r#"manual = { ["test/up"] = { ["3:1"] = "tick", ["4:1"] = true } }, pins = { ["test/up"] = { step = 3, done = true } }"#))],
+		login: false,
+		script: format!(
+			r#"{TEST_PACK}
+{TEST_SOURCE}
+{guide}
+E = Polestar.Engine
+local function h(s) local x = 5381 for i = 1, #s do x = (x * 33 + s:byte(i)) % 4294967296 end return x end
+Polestar.LegacyStepsLoad = function() return {{ ["test/up"] = {{ [h("accept:102")] = "accept:102" }} }} end
+stub.login(); stub.advance(0.25)
+stub.fire("QUEST_LOG_UPDATE"); stub.advance(11)
+local db = PolestarCharDB
+emit({{ live = E.GetLiveStep(), view = E.GetStepIndex(), manual = db.manual["test/up"] or false,
+	pin = db.pins and db.pins["test/up"] and db.pins["test/up"].step or false,
+	changed = {{ E.GetStepView(3).goals[1].status, E.GetStepView(3).goals[2].status }} }})"#
+		),
+	})
+	.remove(0);
+	assert_eq!(out["manual"]["3:1"], "tick", "{out}");
+	assert_eq!(out["manual"]["4:1"], true, "{out}");
+	assert_eq!(out["pin"], 3, "{out}");
+	assert_eq!(out["view"], 3, "{out}");
+	assert_eq!(out["changed"], json!(["done", "na"]), "{out}");
+	assert_eq!(out["live"], 7, "the view kept on the changed step, the player still at 103's hand-in: {out}");
+}

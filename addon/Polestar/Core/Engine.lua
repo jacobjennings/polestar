@@ -11375,7 +11375,7 @@ local function evaluateLoaded(active)
 	-- Placed once the quest log could be read (it can lag PLAYER_LOGIN).
 	local wasPlacing = placing
 	local added = ns.CharState().added
-	local waitingForUpdate = not logReady and type(added) == "table" and added[guide.id]
+	local waitingForUpdate = placing and not logReady and type(added) == "table" and added[guide.id]
 	if placing and (logReady or (not waitingForUpdate and GetTime() >= placing)) then placing = nil end
 	local placed = wasPlacing and not placing
 	-- A quest the route had passed left the log: the live step stays and the
@@ -11400,7 +11400,7 @@ local function evaluateLoaded(active)
 		stored = passed > passedUpTo and latchPassed(passedUpTo + 1, passed)
 		passedUpTo = passed
 	end
-	if computed then
+	if not waitingForUpdate and computed then
 		sawIncomplete = true
 		Own.startWaits(computed)
 	end
@@ -11410,22 +11410,28 @@ local function evaluateLoaded(active)
 	-- behind the live step up to it, ahead of it to the next open step, its
 	-- transient goals latched like any step the route moves past. A step
 	-- hidden from the character (a saved view from before #942, an along
-	-- step) gives way to the next one they can look at.
+	-- step) gives way to the next one they can look at. While an upgraded
+	-- guide waits for the quest log (Own.passAdded has not run yet), keep its
+	-- remapped view and saved done state intact so unpassed update goals
+	-- cannot drop or flip it before QUEST_LOG_UPDATE.
 	local oldPin = pin
-	if pin and guide.steps[pin] and Own.numbersOf(guide).hidden[pin] then
-		local s = pin
-		repeat s = nextApplicable(s) until not s or Own.lookable(s)
-		pin = s
-	end
-	if pin and ((computed and pin == computed) or not Own.lookable(pin)) then pin = nil end
-	if pin then
-		local done = stepDone(pin)
-		if done and not pinDone then
-			latchPassed(pin, pin)
-			pin = nextOpen(pin, (computed and computed > pin) and computed or nil)
-			pinDone = pin and stepDone(pin) or nil
-		else
-			pinDone = done
+	if pin and not guide.steps[pin] then pin = nil end
+	if not waitingForUpdate then
+		if pin and Own.numbersOf(guide).hidden[pin] then
+			local s = pin
+			repeat s = nextApplicable(s) until not s or Own.lookable(s)
+			pin = s
+		end
+		if pin and ((computed and pin == computed) or not Own.lookable(pin)) then pin = nil end
+		if pin then
+			local done = stepDone(pin)
+			if done and not pinDone then
+				latchPassed(pin, pin)
+				pin = nextOpen(pin, (computed and computed > pin) and computed or nil)
+				pinDone = pin and stepDone(pin) or nil
+			else
+				pinDone = done
+			end
 		end
 	end
 
@@ -11434,8 +11440,10 @@ local function evaluateLoaded(active)
 	-- Bag-count goals already met in the step about to be (or still) current
 	-- stay met for the rest of it, even if the items get used up (crafted,
 	-- handed in) before the step's other goals are done.
-	if newCurrent then latchInStep(newCurrent, newCurrent == computed) end
-	if pin and computed then latchInStep(computed, true) end
+	if not waitingForUpdate then
+		if newCurrent then latchInStep(newCurrent, newCurrent == computed) end
+		if pin and computed then latchInStep(computed, true) end
+	end
 	-- Quests passed over as unavailable (not offered at the giver, or closed
 	-- for good) are said, never silently: when the live step moves past its
 	-- step, and when the step looked at follows forward past its own. While
@@ -11501,7 +11509,7 @@ local function evaluateLoaded(active)
 	end
 
 	-- A skip that left the rest out is no completion (Engine.SkippedOut).
-	if not current and not Engine.SkippedOut() then
+	if not waitingForUpdate and not current and not Engine.SkippedOut() then
 		local id = guide.id
 		if not completedFired[id] then
 			completedFired[id] = true
