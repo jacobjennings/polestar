@@ -2136,9 +2136,13 @@ function Own.feederSources(g)
 	return sources
 end
 
--- Earlier guides' goals for this character, indexed by quest, and the ids
--- read. The nearest accept supplies the chain. Steps inserted by another
--- plan and dungeons the character skips are left out.
+-- The guides leading to g (their `next` or route choice names it, back
+-- FEED_BACK guides, the pack's leveling guides for the character) and their
+-- goals for this character: { first = quest -> its nearest accept { id,
+-- guide (title), title, d, s, pre, preAll }, goals = quest -> { { id, d, s,
+-- step, goal }, ... } }, d the distance back (1: the guide just before).
+-- Steps put in by an earlier plan are left out, and so are a dungeon's the
+-- character skips (Own.dungeonMayHold). -> index, the guide ids read.
 function Own.feederIndex(g)
 	local idx, read = { first = {}, goals = {} }, {}
 	for _, source in ipairs(Own.feederSources(g)) do
@@ -2149,7 +2153,8 @@ function Own.feederIndex(g)
 		for s, step in ipairs(fg.steps) do
 			if not step.feeder and Guides.Matches(step.only, player) and Own.dungeonStepMayHold(step) then
 				for _, goal in ipairs(step.goals) do
-					-- An item that starts a quest goes with its accept (#2494).
+					-- The collect of an item that starts a quest goes with that quest's
+					-- accept (#2494: Margol's Horn before The Horn of the Beast).
 					local starts = starters[goal]
 					local q = goal.quest or (starts and starts.quest)
 					if q and Guides.Matches(goal.only, player) then
@@ -2622,7 +2627,7 @@ function Own.feederPlan(g)
 	local function opens(ch)
 		local n = 0
 		for _, d in ipairs(ch.deps) do
-			if d.s >= resume and d.worth and d.whole then n = n + 1 end
+			if d.s >= resume and d.worth and d.whole then n = n + 1 end -- an accept another missing root holds opens nothing
 		end
 		return n
 	end
@@ -9064,8 +9069,8 @@ end
 -- "Still to do" row (Engine.GetBehind) and While-here offer it; the place
 -- stays. A hand-in ahead is no work: the quest's work is still behind (The
 -- Sacred Flame's phial in Ashenvale, its hand-in at Thunder Bluff, #1595).
--- The update's note is spent once the quest log arrives. What it added
--- ahead of the player stays.
+-- With the quest log in, the update's note is spent; what it added ahead of
+-- the player stays.
 Own.goneGen = 0
 Own.goneCache = setmetatable({}, { __mode = "k" })
 -- What earlier updates passed stays passed: a second update never brings
@@ -9226,7 +9231,8 @@ function Own.passAdded(anchor)
 	Own.goneGen = Own.goneGen + 1
 	s.added[id] = nil
 	if type(s.passedBefore) == "table" then s.passedBefore[id] = nil end
-	-- A quest ahead that needed what this update passed: planned again (Own.replan).
+	-- A quest ahead that needed what this update passed: planned again
+	-- (Own.replan).
 	if next(gone) then
 		ns.After(0, function() Own.safely("replan", id, Own.replan, id) end)
 	end
@@ -11410,10 +11416,10 @@ local function evaluateLoaded(active)
 	-- behind the live step up to it, ahead of it to the next open step, its
 	-- transient goals latched like any step the route moves past. A step
 	-- hidden from the character (a saved view from before #942, an along
-	-- step) gives way to the next one they can look at. While an upgraded
-	-- guide waits for the quest log (Own.passAdded has not run yet), keep its
-	-- remapped view and saved done state intact so unpassed update goals
-	-- cannot drop or flip it before QUEST_LOG_UPDATE.
+	-- step) gives way to the next one they can look at.
+	-- While an upgraded guide waits for the quest log (Own.passAdded has not
+	-- run yet), keep its remapped view and saved done state intact so
+	-- unpassed update goals cannot drop or flip it before QUEST_LOG_UPDATE.
 	local oldPin = pin
 	if pin and not guide.steps[pin] then pin = nil end
 	if not waitingForUpdate then
