@@ -5004,8 +5004,9 @@ end
 -- sidebar and the page on screen are laid out again where they are
 -- (other tabs lay out when selected).
 W.OnFontChanged(relayout)
--- A switch between game looks can move the header and child sliders even
--- when the resolved font is the same.
+-- A switch between game looks can move the header and every control
+-- under a switch (sliders, toggles, dropdowns, colour rows and buttons)
+-- even when the resolved font is the same.
 Theme.OnChanged(function()
 	local kit = Theme.Kit()
 	if win and rawget(win, "psSettingsLayout") ~= (kit and kit.settingsLayout) then relayout() end
