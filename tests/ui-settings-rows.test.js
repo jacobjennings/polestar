@@ -96,6 +96,73 @@ test('Forever puts grouped section titles inside the box and aligns child slider
 	assert.deepEqual(out.restored, out.forever, 'switching back restores Forever geometry in the open window');
 });
 
+test('Forever aligns child controls with peers in both columns and keeps the child labels indented', () => {
+	const out = onPage(`{
+		{ kind = "toggle", key = "ui.compact", label = "Peer switch" },
+		{ kind = "dropdown", key = "nav.distanceUnit", label = "Peer dropdown", choices = { { value = "yards" } } },
+		{ kind = "color", key = "guideWindow.targetBarColor", label = "Peer colour" },
+		{ kind = "button", label = "Peer action", button = "Run", onClick = function() end },
+		{ kind = "toggle", key = "ui.locked", label = "Parent", children = {
+			{ kind = "toggle", key = "ui.growUp", label = "Child switch" },
+			{ kind = "dropdown", key = "nav.lineStyle", label = "Child dropdown", choices = { { value = "line" } } },
+			{ kind = "color", key = "guideWindow.progressColor", label = "Child colour" },
+			{ kind = "button", label = "Child action", button = "Run", onClick = function() end },
+		} },
+	}`, `
+		O.Select("rows", "Tab")
+		local function x(frame)
+			return select(4, frame:GetPoint(1))
+		end
+		-- Compact controls are anchored by their right edge. The colour chip
+		-- anchors to the hex box, whose position is relative to the row.
+		local function controlLeft(row, field)
+			local right = row:GetWidth() + x(row)
+			local control = row[field]
+			if field == "ChipFrame" then right = right + x(row.Hex) - row.Hex:GetWidth() end
+			return right + x(control) - control:GetWidth()
+		end
+		local function compare(rows, childKey, peerKey, field)
+			local child, peer = assert(rows[childKey]), assert(rows[peerKey])
+			assert(child:IsShown() and peer:IsShown())
+			assert(child.psCol == peer.psCol)
+			return {
+				control = controlLeft(child, field) - controlLeft(peer, field),
+				label = x(child) + x(child.Label) - x(peer) - x(peer.Label),
+			}
+		end
+		local function geometry()
+			local byKey = {}
+			for control, row in pairs(O.view.cache) do byKey[control.key or control.label] = row end
+			local leftRule, rightRule = unpack(O.view.psKidRules)
+			local switch, dropdown = byKey["ui.growUp"], byKey["nav.lineStyle"]
+			return {
+				toggle = compare(byKey, "ui.growUp", "ui.compact", "Track"),
+				dropdown = compare(byKey, "nav.lineStyle", "nav.distanceUnit", "Button"),
+				color = compare(byKey, "guideWindow.progressColor", "guideWindow.targetBarColor", "ChipFrame"),
+				button = compare(byKey, "Child action", "Peer action", "Button"),
+				rules = { shown = leftRule:IsShown() and rightRule:IsShown(),
+					left = x(switch) - x(leftRule), right = x(dropdown) - x(rightRule) },
+			}
+		end
+		local forever = geometry()
+		Polestar.Set("ui.skin", "blizzard")
+		local blizzard = geometry()
+		Polestar.Set("ui.skin", "forever")
+		emit({ forever = forever, blizzard = blizzard, restored = geometry() })`, `
+		UIParent:SetSize(1920, 1080)
+		PolestarDB.optionsLayout = "grouped"
+		Polestar.Set("ui.skin", "forever")
+		Polestar.Set("ui.optionsSize", { 1460, 800 })
+		Polestar.Set("ui.locked", true)
+	`);
+	for (const kind of ['toggle', 'dropdown', 'color', 'button']) {
+		assert.deepEqual(out.forever[kind], { control: 0, label: 24 }, `Forever ${kind}`);
+		assert.deepEqual(out.blizzard[kind], { control: 24, label: 24 }, `Blizzard ${kind}`);
+	}
+	assert.deepEqual(out.forever.rules, { shown: true, left: 10, right: 10 });
+	assert.deepEqual(out.restored, out.forever, 'switching back restores Forever geometry');
+});
+
 test('a long label wraps onto a second line before it is cut', () => {
 	const out = onPage(`{
 		{ kind = "toggle", key = "ui.compact", label = "${LONG}" },
