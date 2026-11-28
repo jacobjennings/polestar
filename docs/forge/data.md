@@ -248,6 +248,7 @@ forge data diff --help
 | Cached facts | `data/sources` | spawn heights and objective counts from an open Classic server database, web quest XP |
 | Recordings | `data/recordings/*.json` (`--recordings DIR`: a release build passes the maintainer's recordings archive) | our own in-game recordings, read one session at a time |
 | Corrections | `forever-db/corrections/` (`--corrections PATH`) | our own fixes, see [Corrections](#corrections) |
+| Navigation data | `addon/Polestar_Nav` (in the repository; `WMOAreaTable` from the client's tables when present) | which zone a world point stands in: the cell's WMO area, then the terrain chunk's zone. Decides the map of a spawn two zones' map frames both hold (#2875). Without the folder, the build keeps both copies and takes the smaller frame, as before |
 
 The shipped guides follow the full build, the one with the recordings archive. Recordings give a
 quest the game's own objective lines (their order, their counts, talks instead of kills), so a
@@ -346,7 +347,7 @@ Without `--kb`, `data/forever/` gets:
 | File | What it holds |
 |---|---|
 | `quests.json` | every quest: level, givers and turn-ins, objectives, prerequisites, XP, races and classes, and the sources each record came from |
-| `npcs.json`, `objects.json` | names, levels, ranks, factions, roles, spawn points per map (a spawn QuestieDB places in a city stays off its zone's and the neighbouring zones' maps) |
+| `npcs.json`, `objects.json` | names, levels, ranks, factions, roles, spawn points per map (a spawn QuestieDB places in a city stays off its zone's and the neighbouring zones' maps; a spawn two zones' map frames both hold stays on the zone it stands in) |
 | `items.json` | where each item comes from: drops (with chances), vendors, containers |
 | `zones.json`, `map-frames.json` | zone names and levels; how map percentages convert to world coordinates |
 | `factions.json`, `races.json`, `instances.json` | factions and reactions, races and classes, dungeon and raid areas |

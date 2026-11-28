@@ -11941,12 +11941,22 @@ above.
    gathering node's within 10) joins on another map only when the two maps are
    of one kind and the copy's is no continent's (told by its size, as one
    zone's box can lie inside another's): two zones whose rectangles overlap
-   keep both copies, but a copy stays off when one of the maps is a city's and
+   keep both copies here, but a copy stays off when one of the maps is a city's and
    the other a zone's (QuestieDB places a spawn by its area, and a city's
    rectangle reaches past its walls) and off a continent's map. A gathering
    node's other maps also keep the nodes QuestieDB lacks. A zone's copy stays
    alone (`spawns::drop_map_copies`) beside a continent's QuestieDB
-   spawn. QuestieDB's Static Corrections are folded into the store. Its Dynamic
+   spawn. The build then settles two zones' copies of one spawn
+   (`spawns::drop_map_copies_with_zones`, #2875): when a copy on each of two
+   zone maps stands within 30 yards, the one on the zone the point stands in
+   stays and the other goes. That zone comes from the navigation data
+   (`forge_data::world_zone`, `addon/Polestar_Nav`): the cell's WMO area first
+   (a structure such as Jintha'Alor can stand on another zone's terrain chunk),
+   then the terrain chunk's zone. Where the data names no zone, or a city's map
+   is one of the candidates (an underground city shares its x and y with the zone
+   above it, and the lookup has no z), both copies stay. The same lookup picks
+   the map for a point two zone frames hold when the build places it
+   (`kb.rs` `frame_of`, `place.rs` `Placer`), in place of the smaller frame. QuestieDB's Static Corrections are folded into the store. Its Dynamic
    (per-character) Corrections are not applied. Questie and QuestieDB ship no
    licence file (CurseForge says GPL-3.0; the maintainers say to treat them as
    all rights reserved, Questie issue #4447). The data stays in `data/`, and
