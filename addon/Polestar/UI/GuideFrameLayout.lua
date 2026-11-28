@@ -56,7 +56,7 @@ ns.UI.GuideFrame.Part(function(GF)
 
 	-- Measure and place the card's parts; the goals area's own height is left
 	-- to fitGoals (its contents, within the cap). -> the card's height without
-	-- the goals area
+	-- the goals area, and whether an extra panel or opened multi-line tip shows
 	local function layoutCard(width)
 		local tipOpen = GF.TipOpen()
 		local y = 0
@@ -87,6 +87,7 @@ ns.UI.GuideFrame.Part(function(GF)
 				y = y + oh
 			end
 		end
+		local extra = y > 0
 		-- A profession guide's skill-range heading over the step (fillCard).
 		local sec = card.Section
 		if sec:IsShown() then
@@ -101,6 +102,7 @@ ns.UI.GuideFrame.Part(function(GF)
 		local last = card.Last
 		if last:IsShown() then
 			local n, rowH = last.psCount or 0, GF.Space("lastRow", GF.LookSpace("upRow", UP_ROW))
+			if n > 0 then extra = true end
 			last:ClearAllPoints()
 			last:SetPoint("TOPLEFT", card, "TOPLEFT", 0, -y)
 			last:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, -y)
@@ -180,7 +182,8 @@ ns.UI.GuideFrame.Part(function(GF)
 			tip.Text:SetWidth(cw - 18)
 			tip.Text:SetWordWrap(tipOpen)
 			tip.psOpen = tipOpen
-			local th = tipOpen and tip.Text:GetStringHeight() or min(tip.Text:GetStringHeight(), tip.Text:GetLineHeight())
+			local lineH = tip.Text:GetLineHeight()
+			local th = tipOpen and tip.Text:GetStringHeight() or min(tip.Text:GetStringHeight(), lineH)
 			-- Its room above and below the text, and its gap under the goals
 			-- (GF.Space "tipPad", "tipGap").
 			local pad, gap = GF.Space("tipPad", 6), GF.Space("tipGap", 2)
@@ -211,9 +214,10 @@ ns.UI.GuideFrame.Part(function(GF)
 				tip:SetPoint("TOPLEFT", goals, "BOTTOMLEFT", 0, -gap)
 				tip:SetPoint("TOPRIGHT", goals, "BOTTOMRIGHT", 0, -gap)
 				y = y + gap + h
+				if tipOpen and (pic or th > lineH + 0.5) then extra = true end
 			end
 		end
-		return y + 6
+		return y + 6, extra
 	end
 
 	-- "Then: <next step's person>": a long name wraps to a second line, the
@@ -642,7 +646,7 @@ ns.UI.GuideFrame.Part(function(GF)
 			banner.Jump.psDefault = nil
 		end
 		fit.n = 0
-		local content = 0
+		local content, cardExtra, afterH = 0, false, 0
 		-- The step browser (UI/StepList.lua) in place of the card and what
 		-- follows it: the live window's alone.
 		local list = GF.live and UI.StepList and UI.StepList.Place(body, state == "steps" or state == "complete" or state == "skippedout")
@@ -661,7 +665,7 @@ ns.UI.GuideFrame.Part(function(GF)
 		elseif state == "steps" then
 			local cx = inset("card")
 			card:SetWidth(width - cx)
-			fit.fixed = layoutCard(width - cx)
+			fit.fixed, cardExtra = layoutCard(width - cx)
 			fit.top = y
 			-- The card animates its own offset; keep its anchor's base in step.
 			if Anim.IsRunning(card, "offset") then
@@ -675,7 +679,11 @@ ns.UI.GuideFrame.Part(function(GF)
 			y = stackJourney(y, width)
 			-- "While you're here": between the step's goals and "Then:".
 			if GF.here:IsShown() then y = place("here", GF.here, y, GF.LayoutHere(width), width) end
-			if after:IsShown() then y = place("after", after, y, layoutAfter(width), width) end
+			if after:IsShown() then
+				local afterY = y
+				y = place("after", after, y, layoutAfter(width), width)
+				afterH = y - afterY
+			end
 			if along:IsShown() then y = place("along", along, y, layoutAlong(width), width) end
 			if upnext:IsShown() then
 				local ux = inset("upnext")
@@ -735,10 +743,13 @@ ns.UI.GuideFrame.Part(function(GF)
 				-- screen the window ends exactly on it (#666).
 				fit.snap = cap <= (fit.limit or math.huge)
 				fit.room = min(cap, fit.limit or math.huge) - (fit.outer + y - content)
-				-- When the height setting is the tighter limit and the panels
-				-- leave too little room for the goals, scroll the whole body.
-				-- Custom layouts keep their own placement and sizing.
-				if GF.live and fit.snap and not Theme.LayoutId() then
+				-- When the height setting is the tighter limit and extra panels
+				-- or an opened multi-line tip take room (or under Fixed), keep
+				-- within the cap and scroll the whole body when the goals have
+				-- less than their floor (#3007). Bare step cards keep the floor
+				-- past the cap; custom layouts keep their own placement.
+				local extraPanels = toastRoom > 0 or fit.top > 0 or cardExtra or fit.h > afterH
+				if GF.live and fit.snap and not Theme.LayoutId() and (extraPanels or fit.fixedH) then
 					fit.cap = max(fit.outer + GF.MIN_BODY_H, cap)
 					fit.scrollBody = fit.room < min(content, CARD.minView)
 				end
