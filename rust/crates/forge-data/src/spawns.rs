@@ -254,21 +254,54 @@ struct Placed {
 /// One copy per spawn on a continent's map: a spawn listed on a continent's map and on a zone's or a
 /// city's stays off the continent's. A city's map and its zone's keep theirs here (a city's
 /// rectangle reaches past its walls, so which of the two holds a point is the sources' to say:
-/// merge.rs keeps QuestieDB's), as do two zones whose rectangles overlap. A map left without `pts`
-/// takes its `more`, or goes. `frame_of(map, f)`: the frame a map's points are in. -> the new
-/// spawns and the points dropped, None when nothing changes.
+/// merge.rs keeps QuestieDB's), as do two zones whose rectangles overlap unless `zone_of` is given
+/// via [`drop_map_copies_with_zones`]. A map left without `pts` takes its `more`, or goes.
+/// `frame_of(map, f)`: the frame a map's points are in. -> the new spawns and the points dropped,
+/// None when nothing changes.
 pub fn drop_map_copies(spawns: &V, frame_of: &dyn Fn(i64, &str) -> Option<Frame>) -> Option<(V, usize)> {
+	drop_map_copies_with_zones(spawns, frame_of, None)
+}
+
+/// Like [`drop_map_copies`], and when `zone_of` is supplied also drops a spawn's copy on another
+/// zone's overlapping map frame when a copy stands within [`SAME_SPAWN_YARDS`] on the zone `zone_of`
+/// says the point stands in (#2875). City-vs-zone pairs stay untouched here so underground cities
+/// and city-wall overlaps keep their source-level resolution.
+pub fn drop_map_copies_with_zones(spawns: &V, frame_of: &dyn Fn(i64, &str) -> Option<Frame>, zone_of: Option<&dyn Fn(i64, f64, f64, &[i64]) -> Option<i64>>) -> Option<(V, usize)> {
 	let entries = spawns.entries();
-	let frames: Vec<Option<Frame>> = entries
+	let map_ids: Vec<Option<i64>> = entries
 		.iter()
-		.map(|(key, s)| {
+		.map(|(key, _)| {
 			let id = forge_guide::js::str_to_num(key);
-			id.is_finite().then(|| frame_of(id as i64, &s.get("f").to_js_string())).flatten()
+			id.is_finite().then_some(id as i64)
 		})
 		.collect();
+	let frames: Vec<Option<Frame>> = entries.iter().zip(&map_ids).map(|((_, s), id)| id.and_then(|m| frame_of(m, &s.get("f").to_js_string()))).collect();
 	// outer[a][b]: map a is a continent's and map b a zone's or a city's.
 	let outer: Vec<Vec<bool>> = (0..frames.len()).map(|a| (0..frames.len()).map(|b| continent(frames[a].as_ref()) && frames[b].is_some() && !continent(frames[b].as_ref())).collect()).collect();
-	if !outer.iter().flatten().any(|x| *x) {
+	// zone_pair[a][b]: two distinct non-continent, non-city zones on the same continent.
+	let zone_pair: Vec<Vec<bool>> = if zone_of.is_some() {
+		(0..frames.len())
+			.map(|a| {
+				(0..frames.len())
+					.map(|b| {
+						a != b
+							&& matches!(
+								(frames[a].as_ref(), frames[b].as_ref()),
+								(Some(fa), Some(fb))
+									if fa.c == fb.c
+										&& !continent(Some(fa))
+										&& !continent(Some(fb))
+										&& !city(Some(fa))
+										&& !city(Some(fb))
+							)
+					})
+					.collect()
+			})
+			.collect()
+	} else {
+		Vec::new()
+	};
+	if !outer.iter().flatten().any(|x| *x) && !zone_pair.iter().flatten().any(|x| *x) {
 		return None;
 	}
 	let lists: Vec<[Vec<P>; 2]> = entries.iter().map(|(_, s)| [points_of(&s.get("pts")), points_of(&s.get("more"))]).collect();
@@ -286,12 +319,48 @@ pub fn drop_map_copies(spawns: &V, frame_of: &dyn Fn(i64, &str) -> Option<Frame>
 	for (j, p) in placed.iter().enumerate() {
 		grid.entry(cell(p)).or_default().push(j);
 	}
-	// A continent's point goes when a zone's or a city's map holds the same spawn.
-	let copy = |a: &Placed| {
+	// A continent's point goes when a zone's or a city's map holds the same spawn; a zone's copy
+	// goes when a copy stands within SAME_SPAWN_YARDS on the zone `zone_of` says the point is in.
+	let copy = |a: &Placed| -> bool {
 		let (c, gx, gy) = cell(a);
-		(gx - 1..=gx + 1).any(|x| {
-			(gy - 1..=gy + 1).any(|y| grid.get(&(c, x, y)).is_some_and(|l| l.iter().map(|&o| &placed[o]).any(|b| outer[a.map][b.map] && (a.wx - b.wx).hypot(a.wy - b.wy) <= SAME_SPAWN_YARDS)))
-		})
+		let mut near_zone: Vec<&Placed> = Vec::new();
+		for x in gx - 1..=gx + 1 {
+			for y in gy - 1..=gy + 1 {
+				let Some(l) = grid.get(&(c, x, y)) else { continue };
+				for &o in l {
+					let b = &placed[o];
+					if (a.wx - b.wx).hypot(a.wy - b.wy) > SAME_SPAWN_YARDS {
+						continue;
+					}
+					if outer[a.map][b.map] {
+						return true;
+					}
+					if !zone_pair.is_empty() && zone_pair[a.map][b.map] {
+						near_zone.push(b);
+					}
+				}
+			}
+		}
+		let Some(zfn) = zone_of else { return false };
+		if near_zone.is_empty() {
+			return false;
+		}
+		let Some(a_id) = map_ids[a.map] else { return false };
+		let mut cands = vec![a_id];
+		for b in &near_zone {
+			if let Some(bid) = map_ids[b.map] {
+				if !cands.contains(&bid) {
+					cands.push(bid);
+				}
+			}
+		}
+		let Some(z) = zfn(c, a.wx, a.wy, &cands) else { return false };
+		if z == a_id {
+			return false;
+		}
+		// Drop `a` only when a nearby copy `b` on zone `z` agrees (itself or at the pair's midpoint),
+		// so rounding across a jagged border can never drop both copies.
+		near_zone.iter().any(|b| map_ids[b.map] == Some(z) && (zfn(c, b.wx, b.wy, &cands) == Some(z) || zfn(c, (a.wx + b.wx) * 0.5, (a.wy + b.wy) * 0.5, &cands) == Some(z)))
 	};
 	let mut gone: Vec<[Vec<bool>; 2]> = lists.iter().map(|[a, b]| [vec![false; a.len()], vec![false; b.len()]]).collect();
 	let mut n = 0;
@@ -325,4 +394,54 @@ pub fn drop_map_copies(spawns: &V, frame_of: &dyn Fn(i64, &str) -> Option<Frame>
 		out.set(key, V::Obj(rec));
 	}
 	Some((V::Obj(out), n))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use forge_guide::js::{parse_json, stringify};
+
+	// Real Era frames for Arathi Highlands (1417), The Hinterlands (1425), Dun Morogh (1426) and
+	// Ironforge (1455).
+	fn frame_of(map: i64, _f: &str) -> Option<Frame> {
+		match map {
+			1417 => Some(Frame { c: 0.0, left: -870.833, right: -4470.833, top: -133.333, bottom: -2533.333 }),
+			1425 => Some(Frame { c: 0.0, left: -1587.5, right: -5437.5, top: 1456.25, bottom: -1110.417 }),
+			1426 => Some(Frame { c: 0.0, left: 1712.5, right: -3212.5, top: -3800.0, bottom: -7083.333 }),
+			1455 => Some(Frame { c: 0.0, left: -308.333, right: -1345.833, top: -4510.417, bottom: -5202.083 }),
+			_ => None,
+		}
+	}
+
+	#[test]
+	fn overlapping_zone_copy_drops_wrong_zone_and_keeps_standing_zone_2875() {
+		// The Ancient Egg (object 175889) in pfQuest: listed on both Arathi Highlands (1417, smaller
+		// frame) and The Hinterlands (1425), ~5.7 yd apart at Jintha'Alor.
+		let spawns = parse_json(r#"{"1417":{"f":"e","pts":[[81.3,26.2]]},"1425":{"f":"e","pts":[[57.6,86.8]]}}"#).unwrap();
+		let zone_of = |_c: i64, _wx: f64, _wy: f64, cands: &[i64]| cands.contains(&1425).then_some(1425);
+		let (out, dropped) = drop_map_copies_with_zones(&spawns, &frame_of, Some(&zone_of)).unwrap();
+		assert_eq!(dropped, 1);
+		assert_eq!(stringify(&out, None), r#"{"1425":{"f":"e","pts":[[57.6,86.8]]}}"#);
+	}
+
+	#[test]
+	fn single_map_and_distinct_border_spawns_are_kept() {
+		// A spawn listed on only one map is untouched even if zone_of says otherwise.
+		let one = parse_json(r#"{"1425":{"f":"e","pts":[[57.6,86.8]]}}"#).unwrap();
+		let always_arathi = |_c: i64, _wx: f64, _wy: f64, _cands: &[i64]| Some(1417);
+		assert!(drop_map_copies_with_zones(&one, &frame_of, Some(&always_arathi)).is_none());
+
+		// Two nearby spawns on opposite sides of the border (wx > -800 -> 1425, wx <= -800 -> 1417):
+		// each stands in its own zone, so both stay.
+		let border = parse_json(r#"{"1417":{"f":"e","pts":[[81.3,28.0]]},"1425":{"f":"e","pts":[[57.6,87.5]]}}"#).unwrap();
+		let split = |_c: i64, wx: f64, _wy: f64, _cands: &[i64]| Some(if wx > -800.0 { 1425 } else { 1417 });
+		assert!(drop_map_copies_with_zones(&border, &frame_of, Some(&split)).is_none());
+	}
+
+	#[test]
+	fn city_and_zone_pair_is_not_dropped_by_zone_rule() {
+		let spawns = parse_json(r#"{"1426":{"f":"e","pts":[[53.8,34.1]]},"1455":{"f":"e","pts":[[60.9,58.9]]}}"#).unwrap();
+		let always_dm = |_c: i64, _wx: f64, _wy: f64, _cands: &[i64]| Some(1426);
+		assert!(drop_map_copies_with_zones(&spawns, &frame_of, Some(&always_dm)).is_none());
+	}
 }

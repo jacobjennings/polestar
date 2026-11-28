@@ -845,8 +845,9 @@ fn frame_pct(b: &V, wx: f64, wy: f64) -> (f64, f64) {
 }
 
 /// The Forever frame (uiMap) of a point on continent `c`: `prefer` when it holds the point, else
-/// the smallest frame holding it (the lower uiMap on a tie). -> (uiMap, x, y).
-fn frame_of(fv: &V, c: i64, wx: f64, wy: f64, prefer: Option<&str>) -> Option<(String, f64, f64)> {
+/// the zone `zone_of` says the point stands in when two or more frames hold it (#2875), else the
+/// smallest frame holding it (the lower uiMap on a tie). -> (uiMap, x, y).
+fn frame_of(fv: &V, c: i64, wx: f64, wy: f64, prefer: Option<&str>, zone_of: Option<&dyn Fn(i64, f64, f64, &[i64]) -> Option<i64>>) -> Option<(String, f64, f64)> {
 	let inside = |b: &V| {
 		let (x, y) = frame_pct(b, wx, wy);
 		(b.get("c").num() == c as f64 && (0.0..=100.0).contains(&x) && (0.0..=100.0).contains(&y)).then_some((x, y))
@@ -856,15 +857,33 @@ fn frame_of(fv: &V, c: i64, wx: f64, wy: f64, prefer: Option<&str>) -> Option<(S
 			return Some((p.to_string(), x, y));
 		}
 	}
-	let mut best: Option<(f64, String, f64, f64)> = None;
+	let mut holding: Vec<(f64, String, Option<i64>, f64, f64)> = Vec::new();
 	for (m, b) in fv.entries() {
 		let Some((x, y)) = inside(&b) else { continue };
 		let size = ((b.get("right").num() - b.get("left").num()) * (b.get("bottom").num() - b.get("top").num())).abs();
-		if best.as_ref().is_none_or(|(s, _, _, _)| size < *s) {
-			best = Some((size, m.to_string(), x, y));
+		let id = forge_guide::js::str_to_num(&m);
+		holding.push((size, m.to_string(), id.is_finite().then_some(id as i64), x, y));
+	}
+	if holding.is_empty() {
+		return None;
+	}
+	if holding.len() >= 2 {
+		if let Some(zfn) = zone_of {
+			let cands: Vec<i64> = holding.iter().filter_map(|(_, _, id, _, _)| *id).collect();
+			if let Some(z) = zfn(c, wx, wy, &cands) {
+				if let Some((_, m, _, x, y)) = holding.iter().find(|(_, _, id, _, _)| *id == Some(z)) {
+					return Some((m.clone(), *x, *y));
+				}
+			}
 		}
 	}
-	best.map(|(_, m, x, y)| (m, x, y))
+	let mut best: Option<&(f64, String, Option<i64>, f64, f64)> = None;
+	for h in &holding {
+		if best.is_none_or(|b| h.0 < b.0) {
+			best = Some(h);
+		}
+	}
+	best.map(|(_, m, _, x, y)| (m.clone(), *x, *y))
 }
 
 /// Quest map areas in our Forever frames, as JSON: [{ map, f: "l", pts: [[x, y], ...] }]
@@ -898,7 +917,7 @@ fn areas_value(fv: &V, areas: &[crate::client::Area]) -> Option<String> {
 }
 
 /// The `client` facts of the client's tables for the quests, items and objects we have.
-fn add_client_facts(out: &mut Alt, t: &crate::client::Tables, fv: &V, quests: &Obj, items: &Obj, objects: &Obj) {
+fn add_client_facts(out: &mut Alt, t: &crate::client::Tables, fv: &V, quests: &Obj, items: &Obj, objects: &Obj, zone_of: Option<&dyn Fn(i64, f64, f64, &[i64]) -> Option<i64>>) {
 	out.versions.insert("client".into(), t.build.clone());
 	let src = "client";
 	for (&id, p) in &t.places {
@@ -926,7 +945,7 @@ fn add_client_facts(out: &mut Alt, t: &crate::client::Tables, fv: &V, quests: &O
 			let Some(tr) = t.triggers.get(&tid) else { continue };
 			let prefer = o.get("map");
 			let prefer = prefer.truthy().then(|| prefer.to_js_string());
-			let Some((m, x, y)) = frame_of(fv, tr.map, tr.x, tr.y, prefer.as_deref()) else { continue };
+			let Some((m, x, y)) = frame_of(fv, tr.map, tr.x, tr.y, prefer.as_deref(), zone_of) else { continue };
 			let v = Obj::new();
 			v.set("trigger", tid as f64);
 			v.set("map", forge_guide::js::str_to_num(&m));
@@ -954,7 +973,7 @@ fn add_client_facts(out: &mut Alt, t: &crate::client::Tables, fv: &V, quests: &O
 		if objects.get(&id.to_string()).is_undef() {
 			continue;
 		}
-		let pts: Vec<String> = list.iter().filter_map(|&(c, wx, wy)| frame_of(fv, c, wx, wy, None)).map(|(m, x, y)| format!("{m}:{},{}", num_str(x), num_str(y))).collect();
+		let pts: Vec<String> = list.iter().filter_map(|&(c, wx, wy)| frame_of(fv, c, wx, wy, None, zone_of)).map(|(m, x, y)| format!("{m}:{},{}", num_str(x), num_str(y))).collect();
 		if !pts.is_empty() {
 			push_fact(out, format!("object:{id}"), "placement", src, Some(pts.join(" ")), None);
 		}
@@ -1187,6 +1206,8 @@ pub struct KbInputs<'a> {
 	pub vo: Option<Vo>,
 	/// The installed client: its caches (`client.cache`) and tables (`client`).
 	pub client: Option<crate::client::Client>,
+	/// World-point -> zone resolver for points inside two or more zones' map frames (#2875).
+	pub world_zones: Option<&'a crate::world_zone::WorldZones>,
 	pub kb_file: Option<PathBuf>,
 	pub verify_file: Option<PathBuf>,
 }
@@ -1536,7 +1557,8 @@ pub fn build_kb(inp: &KbInputs, log: &dyn Fn(&str)) -> Result<KbOut, String> {
 	);
 	add_check_facts(&mut alt, inp.tdb.as_ref(), inp.classic.as_ref(), inp.factoruide_file.as_deref(), quests, npcs)?;
 	if let Some(t) = inp.client.as_ref().and_then(|c| c.tables.as_ref()) {
-		add_client_facts(&mut alt, t, &fvv, quests, items, objects);
+		let zfn = |c: i64, wx: f64, wy: f64, cands: &[i64]| inp.world_zones.and_then(|wz| wz.zone_among(c, wx, wy, cands));
+		add_client_facts(&mut alt, t, &fvv, quests, items, objects, inp.world_zones.map(|_| &zfn as &dyn Fn(i64, f64, f64, &[i64]) -> Option<i64>));
 	}
 	let alt = alt;
 	let tdb = inp.tdb.as_ref();
@@ -2719,7 +2741,15 @@ fn apply_tdb_world(kb: &mut Kb, tdb: &V, spawnz: Option<&mut (V, V)>) -> Obj {
 	}
 	r.set("vendors", tdb.get("vendors").keys().len());
 	let bump = |k: &str, by: f64| r.set(k, r.get(k).num() + by);
-	let placer = crate::place::Placer::new(&inp.frames, inp.zones, &inp.live);
+	let zfn = |c: i64, wx: f64, wy: f64, cands: &[i64]| inp.world_zones.and_then(|wz| wz.zone_among(c, wx, wy, cands));
+	let placer = {
+		let p = crate::place::Placer::new(&inp.frames, inp.zones, &inp.live);
+		if inp.world_zones.is_some() {
+			p.with_zones(&zfn)
+		} else {
+			p
+		}
+	};
 	let our_points = |ent: &V| placer.our_points(ent);
 	let place = |ent: &V, row: &V| placer.place(ent, row);
 	let near = crate::place::near;
@@ -3860,6 +3890,7 @@ mod tests {
 			eg: None,
 			vo: None,
 			client: None,
+			world_zones: None,
 			kb_file: None,
 			verify_file: None,
 		};
@@ -3917,6 +3948,7 @@ mod tests {
 			eg: None,
 			vo: None,
 			client: None,
+			world_zones: None,
 			kb_file: None,
 			verify_file: None,
 		};
@@ -3970,6 +4002,7 @@ mod tests {
 			eg: None,
 			vo: None,
 			client: None,
+			world_zones: None,
 			kb_file: None,
 			verify_file: None,
 		};
@@ -4021,6 +4054,7 @@ mod tests {
 			eg: None,
 			vo: Some(vo),
 			client: None,
+			world_zones: None,
 			kb_file: None,
 			verify_file: None,
 		};
@@ -4112,7 +4146,7 @@ mod tests {
 		t.items.insert(10441, crate::client::Item { name: "Glowing Shard".into(), duration: Some(3600.0), quest_item: Some(true), start_quest: Some(6981) });
 		t.items.insert(2454, crate::client::Item { name: "Elixir".into(), ..Default::default() });
 		t.objects.insert(179000, vec![(0, -1000.0, 0.0), (0, 4000.0, 4000.0), (1, 0.0, 0.0)]);
-		add_client_facts(&mut alt, &t, &fv, &quests, &items, &objects);
+		add_client_facts(&mut alt, &t, &fv, &quests, &items, &objects, None);
 		let c = |k: &str, f: &str| fact_of(&alt, k, f, "client");
 		assert_eq!(c("quest:1221", "start_place").as_deref(), Some(r#"[{"map":1436,"f":"l","pts":[[50,50]]}]"#));
 		assert_eq!(c("quest:1221", "end_place"), None);
@@ -4163,6 +4197,7 @@ mod tests {
 			eg: None,
 			vo: None,
 			client: None,
+			world_zones: None,
 			kb_file: None,
 			verify_file: None,
 		};
@@ -4227,5 +4262,32 @@ mod tests {
 		step.set("n", 1.0);
 		apply_mech_correction(&c, &mut kinds, &mut params, std::slice::from_ref(&step), false).unwrap();
 		assert_eq!(step.get("place").get("x").num(), 56.8, "a step that is there is corrected either way");
+	}
+
+	#[test]
+	fn frame_of_picks_the_standing_zone_when_two_zone_frames_overlap_2875() {
+		// Arathi Highlands (1417, 3600 x 2400 yd, smaller) and The Hinterlands (1425, 3850 x 2567 yd,
+		// larger) both hold The Ancient Egg (object 175889) at (-768.79, -3800.09) on Jintha'Alor.
+		let fv = parse_json(
+			r#"{
+				"1417": {"c": 0, "left": -870.833, "right": -4470.833, "top": -133.333, "bottom": -2533.333},
+				"1425": {"c": 0, "left": -1587.5, "right": -5437.5, "top": 1456.25, "bottom": -1110.417}
+			}"#,
+		)
+		.unwrap();
+		let hinterlands = |_c: i64, _wx: f64, _wy: f64, cands: &[i64]| cands.contains(&1425).then_some(1425);
+
+		// Two frames hold the point: zone_of picks The Hinterlands (1425), not the smaller Arathi frame.
+		assert_eq!(frame_of(&fv, 0, -768.79, -3800.09, None, Some(&hinterlands)), Some(("1425".into(), 57.47, 86.69)));
+		// Without zone_of (or when zone_of returns None), fallback stays the smaller frame (1417).
+		assert_eq!(frame_of(&fv, 0, -768.79, -3800.09, None, None), Some(("1417".into(), 81.37, 26.48)));
+		// Explicit prefer still wins when it holds the point.
+		assert_eq!(frame_of(&fv, 0, -768.79, -3800.09, Some("1417"), Some(&hinterlands)), Some(("1417".into(), 81.37, 26.48)));
+
+		// A point inside only one frame (northern Hinterlands) goes to that frame regardless of zone_of.
+		let arathi = |_c: i64, _wx: f64, _wy: f64, _cands: &[i64]| Some(1417);
+		let (m, x, y) = frame_of(&fv, 0, 500.0, -3000.0, None, Some(&arathi)).unwrap();
+		assert_eq!(m, "1425");
+		assert!((0.0..=100.0).contains(&x) && (0.0..=100.0).contains(&y));
 	}
 }

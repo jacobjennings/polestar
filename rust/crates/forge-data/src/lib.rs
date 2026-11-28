@@ -49,6 +49,7 @@ pub mod talk;
 pub mod tdb;
 pub mod trainers;
 pub mod travel;
+pub mod world_zone;
 pub mod worldmap;
 
 pub use build::{quest_drop, run, write, Options, Output, Placeholders, MAX_QUEST_DROP, VERSION};

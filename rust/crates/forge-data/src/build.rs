@@ -21,7 +21,7 @@ use crate::spawns::{SpawnOptions, DEFAULTS};
 use crate::tables::{self, Source};
 
 /// Bumped when the output for the same inputs changes (forge build's stage key).
-pub const VERSION: &str = "polestar-data 1";
+pub const VERSION: &str = "polestar-data 2";
 
 /// What the data build does with a placeholder name a player would read (#2614), one the corrections
 /// give no words.
@@ -519,19 +519,27 @@ pub fn run(o: &Options, log: &dyn Fn(&str)) -> Result<Output, String> {
 	}
 
 	lap("questie merge");
-	// A spawn listed on a continent's map and on a zone's or a city's stays off the continent's
-	// (spawns::drop_map_copies; the merge already left out pfQuest's other copies).
+	// World point -> standing zone (Polestar_Nav WMO area + terrain chunk), to pick the zone a
+	// spawn stands in when two zones' map frames overlap (#2875).
+	let area_rows: &[Row] = fwago.as_ref().and_then(|f| f.get("AreaTable")).map(Vec::as_slice).unwrap_or_else(|| era_t("AreaTable"));
+	let wmo_rows = fwago.as_ref().and_then(|f| crate::world_zone::load_optional_wmo_area_table(&o.sources, &f.build, f.saved));
+	let world_zones = crate::world_zone::WorldZones::load(&o.root, &maps, fmaps.as_ref(), area_rows, wmo_rows.as_deref());
+	let zone_of = |c: i64, wx: f64, wy: f64, cands: &[i64]| world_zones.zone_among(c, wx, wy, cands);
+	let zone_opt = (!world_zones.is_empty()).then_some(&zone_of as &dyn Fn(i64, f64, f64, &[i64]) -> Option<i64>);
+	// A spawn listed on a continent's map and on a zone's or a city's stays off the continent's; a
+	// spawn listed on two zones' overlapping map frames stays on the zone the point stands in
+	// (spawns::drop_map_copies_with_zones; the merge already left out pfQuest's other copies).
 	let (mut points, mut npcs, mut objects) = (0, 0, 0);
 	for (table, count) in [(&norm.npcs, &mut npcs), (&norm.objects, &mut objects)] {
 		for e in table.values() {
-			if let Some((spawns, n)) = crate::spawns::drop_map_copies(&e.get("spawns"), &frame_of) {
+			if let Some((spawns, n)) = crate::spawns::drop_map_copies_with_zones(&e.get("spawns"), &frame_of, zone_opt) {
 				e.set("spawns", spawns);
 				points += n;
 				*count += 1;
 			}
 		}
 	}
-	log(&format!("continent copies: {points} spawn points dropped from {npcs} NPCs and {objects} objects"));
+	log(&format!("map copies: {points} spawn points dropped from {npcs} NPCs and {objects} objects"));
 	// The web zone lists' change notes, before our own corrections.
 	let mut wh = None;
 	if qz.is_some() && o.web_zones {
@@ -746,7 +754,14 @@ pub fn run(o: &Options, log: &dyn Fn(&str)) -> Result<Output, String> {
 		if let Some(fm) = &fmaps {
 			frames.set("forever", fm.frames_v());
 		}
-		let placer = crate::place::Placer::new(&V::Obj(frames), &zones, &changed_set);
+		let placer = {
+			let p = crate::place::Placer::new(&V::Obj(frames), &zones, &changed_set);
+			if !world_zones.is_empty() {
+				p.with_zones(&zone_of)
+			} else {
+				p
+			}
+		};
 		nodes_added = crate::place::add_gathering_nodes(&norm.objects, t, &placer);
 		log(&format!("gathering nodes: {nodes_added} sniffed spawns added from the Forever TDB"));
 	}
@@ -879,6 +894,7 @@ pub fn run(o: &Options, log: &dyn Fn(&str)) -> Result<Output, String> {
 			eg,
 			vo,
 			client,
+			world_zones: (!world_zones.is_empty()).then_some(&world_zones),
 			kb_file: Some(ko.kb_file.clone().unwrap_or_else(|| local.join("kb").join("forever-kb.sqlite"))),
 			verify_file: Some(ko.verify_file.clone().unwrap_or_else(|| local.join("kb").join("verify-in-game.json"))),
 		};
