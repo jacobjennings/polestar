@@ -326,6 +326,38 @@ test('a tall first whole item scrolls within the cap in the default layout', () 
 	assert.equal(out.bodyScroll, false);
 });
 
+test('with an opened tip the goals area under the cap ends on a whole row, whether one row or three fit above 72 px', () => {
+	const [out] = run(String.raw`
+		local step = uistub.guides["test/durotar"].steps[1]
+		step.note = string.rep("Follow the trail past the ridge.\n", 15)
+		Polestar.Set("ui.maxHeight", 1)
+		Polestar.Set("ui.notesOpen", true)
+		uistub.update()
+		local floor = GF.CARD.minView
+		local chrome = F:GetHeight() - goals.psContentH
+		local bad, capped = {}, 0
+		-- From the floor up to a few rows of room: the cap crosses a row at
+		-- some of these, and the rows that fit above it are under 72 px in
+		-- the first of them. The area never ends inside a row.
+		for room = floor, floor + 60, 4 do
+			Polestar.Set("ui.maxHeight", (chrome + room) / UIParent:GetHeight())
+			local view, content = goals.psViewH, goals.psContentH
+			local whole = math.abs(content - view) < 0.5
+			for _, item in ipairs(GF.CardItems()) do
+				if math.abs(GF.ItemTop(item) - view) < 0.5 then whole = true end
+			end
+			if content > view + 0.5 then capped = capped + 1 end
+			local cap = GF.CapHeight() - CT.Reserved()
+			if not whole or F:GetHeight() > cap + 0.5 then
+				bad[#bad + 1] = string.format("room %d: the area ends at %.1f of %.1f, the window is %.1f of %.1f",
+					room, view, content, F:GetHeight(), cap)
+			end
+		end
+		emit({ bad = table.concat(bad, "\n"), capped = capped })`);
+	assert.equal(out.bad, '', 'the area ends on a whole row and the window stays within the height:\n' + out.bad);
+	assert.ok(out.capped >= 10, 'the cap binds in the runs: ' + JSON.stringify(out));
+});
+
 test('Fixed: the window is the height, for a short step and a long one, and follows a new height', () => {
 	const [shortStep, tall, longStep] = run(`
 		Polestar.Set("ui.heightMode", "fixed")
