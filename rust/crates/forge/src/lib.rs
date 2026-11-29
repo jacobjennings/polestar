@@ -979,6 +979,33 @@ pub fn grid_dir(explicit: Option<&Path>, root: &Path) -> PathBuf {
 	explicit.map(Path::to_path_buf).or_else(|| std::env::var_os("POLESTAR_GRID").map(PathBuf::from)).unwrap_or_else(|| root.join("data/local/nav4"))
 }
 
+/// Where the data stage reads the walking maps (addon/Polestar_Nav) for the zone a spawn stands in
+/// (#2875): the data root when it has them, else the checkout. A data pack is a data root with only
+/// their PACK.json, so a build on the pack reads the checkout's maps and places spawns as a build
+/// in a full checkout does.
+pub fn walking_maps_root<'a>(data_root: &'a Path, checkout: &'a Path) -> &'a Path {
+	let has = |r: &Path| r.join(WALKING_MAPS).join("Nav").is_dir();
+	if has(data_root) || !has(checkout) {
+		data_root
+	} else {
+		checkout
+	}
+}
+
+/// The walking maps' addon folder under a root.
+pub const WALKING_MAPS: &str = "addon/Polestar_Nav";
+
+/// The data stage's key part for the walking maps it reads: their PACK.json, which lists every
+/// file's sha256, so a repack changes it. With no maps to read (`root` has no Nav folder) the part
+/// says so, and the key changes when they appear.
+pub fn walking_maps_key(root: &Path) -> String {
+	let dir = root.join(WALKING_MAPS);
+	if !dir.join("Nav").is_dir() {
+		return "no walking maps".to_string();
+	}
+	key("walking maps", "1", &[Part::File(&dir.join("PACK.json"))])
+}
+
 /// `forge build`: every stage in order. Returns what each stage did.
 pub fn build(o: &BuildOpts, log: &mut dyn FnMut(&str)) -> Result<Vec<StageRun>, String> {
 	let pack_dir = o.pack.clone().or_else(fetch::default_pack_dir);
@@ -1145,6 +1172,15 @@ pub fn build(o: &BuildOpts, log: &mut dyn FnMut(&str)) -> Result<Vec<StageRun>, 
 			private_here.display()
 		));
 	}
+	let maps_root = walking_maps_root(&data_root, &o.checkout);
+	let maps_key = walking_maps_key(maps_root);
+	if o.data.is_none() && !maps_root.join(WALKING_MAPS).join("Nav").is_dir() {
+		log(&format!(
+			"data: WARNING: no walking maps ({WALKING_MAPS}/Nav) in {} or {}: a spawn inside two zones' map frames is placed by the smaller frame, not the zone it stands in, unlike a build in a full checkout",
+			data_root.display(),
+			o.checkout.display()
+		));
+	}
 	let k_data = match &o.data {
 		Some(d) => key("data", DATA_VERSION, &[Part::Text("import"), Part::Dir(d)]),
 		None => {
@@ -1169,9 +1205,9 @@ pub fn build(o: &BuildOpts, log: &mut dyn FnMut(&str)) -> Result<Vec<StageRun>, 
 						None => Part::Text("public corrections only"),
 					},
 					Part::File(&data_root.join("data/crossings.json")),
-					// The walking maps the data build reads the standing zone from (#2875), by their
-					// PACK.json: it lists every file's sha256, so a repack changes it.
-					Part::File(&data_root.join("addon/Polestar_Nav/PACK.json")),
+					// The walking maps the data build reads the standing zone from (#2875), where it
+					// reads them (walking_maps_root).
+					Part::Text(&maps_key),
 					Part::Manifest(&data_root.join("data/sources")),
 					Part::Manifest(&data_root.join("data/recordings")),
 					Part::Manifest(&data_root.join("data/forever")),
@@ -1190,6 +1226,7 @@ pub fn build(o: &BuildOpts, log: &mut dyn FnMut(&str)) -> Result<Vec<StageRun>, 
 		None => {
 			let mut opts = forge_data::Options::new(&data_root);
 			opts.corrections = forge_data::corrections::locate(&o.checkout);
+			opts.nav_root = maps_root.to_path_buf();
 			opts.questie = data_questie(o.no_questie, forge_data::questie::detect_questie(), &forge_data::questie::questie_search_dirs())?;
 			match &opts.questie {
 				Some(q) => log(&format!("  data: QuestieDB from your client: {}", q.display())),

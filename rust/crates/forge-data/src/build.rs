@@ -41,6 +41,9 @@ pub enum Placeholders {
 pub struct Options {
 	/// The checkout (relative cache paths in meta.json, forever-db/corrections).
 	pub root: PathBuf,
+	/// The folder whose addon/Polestar_Nav holds the walking maps the standing zone is read from
+	/// (#2875): `root`, unless it is a data pack, which carries only their PACK.json.
+	pub nav_root: PathBuf,
 	pub sources: PathBuf,
 	pub recordings: PathBuf,
 	/// data/recorded/quests.json (`forge record learn`): its trusted prerequisites and minimum levels.
@@ -207,6 +210,7 @@ impl Options {
 	pub fn new(root: &Path) -> Options {
 		Options {
 			root: root.to_path_buf(),
+			nav_root: root.to_path_buf(),
 			sources: root.join("data").join("sources"),
 			recordings: root.join("data").join("recordings"),
 			recorded: root.join(crate::learn::DIR).join(crate::learn::FILE),
@@ -523,7 +527,7 @@ pub fn run(o: &Options, log: &dyn Fn(&str)) -> Result<Output, String> {
 	// spawn stands in when two zones' map frames overlap (#2875).
 	let area_rows: &[Row] = fwago.as_ref().and_then(|f| f.get("AreaTable")).map(Vec::as_slice).unwrap_or_else(|| era_t("AreaTable"));
 	let wmo_rows = fwago.as_ref().and_then(|f| crate::world_zone::load_optional_wmo_area_table(&o.sources, &f.build, f.saved));
-	let world_zones = crate::world_zone::WorldZones::load(&o.root, &maps, fmaps.as_ref(), area_rows, wmo_rows.as_deref());
+	let world_zones = crate::world_zone::WorldZones::load(&o.nav_root, &maps, fmaps.as_ref(), area_rows, wmo_rows.as_deref());
 	let zone_of = |c: i64, wx: f64, wy: f64, cands: &[i64]| world_zones.zone_among(c, wx, wy, cands);
 	let zone_opt = (!world_zones.is_empty()).then_some(&zone_of as &dyn Fn(i64, f64, f64, &[i64]) -> Option<i64>);
 	// A spawn listed on a continent's map and on a zone's or a city's stays off the continent's; a
