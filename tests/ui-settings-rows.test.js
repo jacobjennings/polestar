@@ -33,6 +33,136 @@ function onPage(controls, script, before = '') {
 
 const LONG = 'A setting name long enough to need a second line';
 
+test('Forever puts grouped section titles inside the box and aligns child slider tracks', () => {
+	const out = onPage(`{
+		{ kind = "slider", key = "ui.scale", label = "Scale", min = 0.6, max = 1.6, step = 0.05, format = "%.2f" },
+		{ kind = "toggle", key = "ui.locked", label = "Switch", children = {
+			{ kind = "slider", key = "ui.guideTextSize", label = "Text size", min = 0.6, max = 1.6, step = 0.05, format = "%.2f" },
+		} },
+	}`, `
+		O.Select("rows", "Tab")
+		local function rowByKey(key)
+			for control, row in pairs(O.view.cache) do
+				if control.key == key then return row end
+			end
+		end
+		local function trackLeft(row)
+			local _, _, _, x = row:GetPoint(1)
+			local _, _, _, valueX = row.Value:GetPoint(1)
+			local _, _, _, trackX = row.Slider:GetPoint(1)
+			return x + row:GetWidth() + valueX - row.Value:GetWidth() + trackX - row.Slider:GetWidth()
+		end
+		local function geometry()
+			local card
+			for _, candidate in ipairs(O.view.cards) do
+				if candidate:IsShown() and candidate.psName == "Section" then card = candidate end
+			end
+			local title = card.Legend
+			local point, relative, relativePoint, _, top = title:GetPoint(1)
+			local regular, child = rowByKey("ui.scale"), rowByKey("ui.guideTextSize")
+			return {
+				headerTop = top, headerBottom = top - title:GetHeight(), rowsTop = -card.RowsTop,
+				anchoredToBox = point == "TOPLEFT" and relative == card and relativePoint == "TOPLEFT",
+				borderMask = title.TitleGround:IsShown(), childShown = child:IsShown(),
+				indent = select(4, child:GetPoint(1)) - select(4, regular:GetPoint(1)),
+				trackDelta = trackLeft(child) - trackLeft(regular),
+			}
+		end
+		local forever = geometry()
+		Polestar.Set("ui.locked", false)
+		local hidden = not rowByKey("ui.guideTextSize"):IsShown()
+		Polestar.Set("ui.locked", true)
+		Polestar.Set("ui.skin", "blizzard")
+		local blizzard = geometry()
+		Polestar.Set("ui.skin", "forever")
+		emit({ forever = forever, blizzard = blizzard, restored = geometry(), hidden = hidden })`, `
+		UIParent:SetSize(1920, 1080)
+		PolestarDB.optionsLayout = "grouped"
+		Polestar.Set("ui.skin", "forever")
+		Polestar.Set("ui.optionsSize", { 1460, 800 })
+		Polestar.Set("ui.locked", true)
+	`);
+	assert.equal(out.forever.anchoredToBox, true);
+	assert.ok(out.forever.headerTop < 0, 'the title and its header sit inside the card');
+	assert.ok(out.forever.headerBottom > out.forever.rowsTop, 'the header clears the body rows');
+	assert.equal(out.forever.borderMask, false, 'the inset title leaves the top edge intact');
+	assert.equal(out.forever.childShown, true);
+	assert.ok(out.forever.indent > 0, 'the child label stays indented in its column');
+	assert.equal(out.forever.trackDelta, 0, 'the child track aligns with the regular track');
+	assert.equal(out.hidden, true, 'the parent still hides the child when switched off');
+	assert.ok(out.blizzard.headerTop > 0, 'Blizzard keeps the title on the top edge');
+	assert.equal(out.blizzard.borderMask, true);
+	assert.equal(out.blizzard.trackDelta, out.blizzard.indent, 'Blizzard keeps the child track indented');
+	assert.deepEqual(out.restored, out.forever, 'switching back restores Forever geometry in the open window');
+});
+
+test('Forever aligns child controls with peers in both columns and keeps the child labels indented', () => {
+	const out = onPage(`{
+		{ kind = "toggle", key = "ui.compact", label = "Peer switch" },
+		{ kind = "dropdown", key = "nav.distanceUnit", label = "Peer dropdown", choices = { { value = "yards" } } },
+		{ kind = "color", key = "guideWindow.targetBarColor", label = "Peer colour" },
+		{ kind = "button", label = "Peer action", button = "Run", onClick = function() end },
+		{ kind = "toggle", key = "ui.locked", label = "Parent", children = {
+			{ kind = "toggle", key = "ui.growUp", label = "Child switch" },
+			{ kind = "dropdown", key = "nav.lineStyle", label = "Child dropdown", choices = { { value = "line" } } },
+			{ kind = "color", key = "guideWindow.progressColor", label = "Child colour" },
+			{ kind = "button", label = "Child action", button = "Run", onClick = function() end },
+		} },
+	}`, `
+		O.Select("rows", "Tab")
+		local function x(frame)
+			return select(4, frame:GetPoint(1))
+		end
+		-- Compact controls are anchored by their right edge. The colour chip
+		-- anchors to the hex box, whose position is relative to the row.
+		local function controlLeft(row, field)
+			local right = row:GetWidth() + x(row)
+			local control = row[field]
+			if field == "ChipFrame" then right = right + x(row.Hex) - row.Hex:GetWidth() end
+			return right + x(control) - control:GetWidth()
+		end
+		local function compare(rows, childKey, peerKey, field)
+			local child, peer = assert(rows[childKey]), assert(rows[peerKey])
+			assert(child:IsShown() and peer:IsShown())
+			assert(child.psCol == peer.psCol)
+			return {
+				control = controlLeft(child, field) - controlLeft(peer, field),
+				label = x(child) + x(child.Label) - x(peer) - x(peer.Label),
+			}
+		end
+		local function geometry()
+			local byKey = {}
+			for control, row in pairs(O.view.cache) do byKey[control.key or control.label] = row end
+			local leftRule, rightRule = unpack(O.view.psKidRules)
+			local switch, dropdown = byKey["ui.growUp"], byKey["nav.lineStyle"]
+			return {
+				toggle = compare(byKey, "ui.growUp", "ui.compact", "Track"),
+				dropdown = compare(byKey, "nav.lineStyle", "nav.distanceUnit", "Button"),
+				color = compare(byKey, "guideWindow.progressColor", "guideWindow.targetBarColor", "ChipFrame"),
+				button = compare(byKey, "Child action", "Peer action", "Button"),
+				rules = { shown = leftRule:IsShown() and rightRule:IsShown(),
+					left = x(switch) - x(leftRule), right = x(dropdown) - x(rightRule) },
+			}
+		end
+		local forever = geometry()
+		Polestar.Set("ui.skin", "blizzard")
+		local blizzard = geometry()
+		Polestar.Set("ui.skin", "forever")
+		emit({ forever = forever, blizzard = blizzard, restored = geometry() })`, `
+		UIParent:SetSize(1920, 1080)
+		PolestarDB.optionsLayout = "grouped"
+		Polestar.Set("ui.skin", "forever")
+		Polestar.Set("ui.optionsSize", { 1460, 800 })
+		Polestar.Set("ui.locked", true)
+	`);
+	for (const kind of ['toggle', 'dropdown', 'color', 'button']) {
+		assert.deepEqual(out.forever[kind], { control: 0, label: 24 }, `Forever ${kind}`);
+		assert.deepEqual(out.blizzard[kind], { control: 24, label: 24 }, `Blizzard ${kind}`);
+	}
+	assert.deepEqual(out.forever.rules, { shown: true, left: 10, right: 10 });
+	assert.deepEqual(out.restored, out.forever, 'switching back restores Forever geometry');
+});
+
 test('a long label wraps onto a second line before it is cut', () => {
 	const out = onPage(`{
 		{ kind = "toggle", key = "ui.compact", label = "${LONG}" },

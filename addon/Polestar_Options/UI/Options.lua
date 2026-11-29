@@ -1898,7 +1898,7 @@ end
 
 -- Header widgets, right to left from the 16 edge: the toggle, Move, More,
 -- Reset, New. A Legend card (the new page's, card.psLegend): its title, the
--- module's pill, "N changed" and Reset in the card's top border.
+-- module's pill, "N changed" and Reset together at the top of the card.
 local function placeHeader(card)
 	if card.psLegend then
 		-- A group's own count, Reset and lead link (the Changed view's page cards).
@@ -2192,6 +2192,10 @@ local function layoutSections(view, groups, y, opts)
 	view.psMid, view.psKidRule = 0, 0
 	view.psColumns = extrasColumns(groups)
 	local width = win.BodyWidth
+	local kit = Theme.Kit()
+	local layout = kit and kit.settingsLayout
+	local legendInset = layout and layout.legendInset
+	win.psSettingsLayout = layout
 	local n = 0
 	for _, g in ipairs(groups) do
 		n = n + 1
@@ -2212,12 +2216,13 @@ local function layoutSections(view, groups, y, opts)
 				lg = W.LegendHeader(card, {})
 				card.Legend = lg
 			end
+			local top = legendInset and -legendInset or W.LEGEND.H / 2
+			lg.psInset = legendInset
+			lg:SetPoint("TOPLEFT", card, "TOPLEFT", 0, top)
+			lg:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, top)
 			lg:Show()
-			-- The rows start under the border's half of the header, past the
-			-- card's own room inside its border (W.LEGEND.ROOM).
-			card.RowsTop = W.LEGEND.H / 2 + 6 + W.LEGEND.ROOM / 2
-			-- The title stands above the card's top edge: room for it.
-			y = y + W.LEGEND.H / 2
+			card.RowsTop = W.LEGEND.H - top + 6 + W.LEGEND.ROOM / 2
+			y = y + max(0, top)
 		elseif lg then
 			lg:Hide()
 		end
@@ -4999,6 +5004,13 @@ end
 -- sidebar and the page on screen are laid out again where they are
 -- (other tabs lay out when selected).
 W.OnFontChanged(relayout)
+-- A switch between game looks can move the header and every control
+-- under a switch (sliders, toggles, dropdowns, colour rows and buttons)
+-- even when the resolved font is the same.
+Theme.OnChanged(function()
+	local kit = Theme.Kit()
+	if win and rawget(win, "psSettingsLayout") ~= (kit and kit.settingsLayout) then relayout() end
+end, true)
 
 -- The widgets on a page tab (tests and preview): key -> widget. Over a whole
 -- page a setting's home row wins over a reference to it (Essentials).
