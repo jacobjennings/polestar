@@ -1080,7 +1080,7 @@ local function relayout()
 	local G = UI.GuideFrame
 	if not (G and G.Layout and G.frame) then return end
 	local goals = G.parts and G.parts.goals
-	local capped = goals and goals.psOver
+	local capped = (goals and goals.psOver) or (G.bodyScroll and G.bodyScroll:IsShown())
 	if not capped and G.CapHeight and G.frame:GetHeight() + room <= G.CapHeight() + 0.5 then return end
 	G.Layout()
 end

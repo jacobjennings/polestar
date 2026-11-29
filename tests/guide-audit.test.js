@@ -30,12 +30,22 @@ test('opening a "Then:" line brings it and its goals into sight', () => {
 		end
 		line:GetScript("OnClick")(line)
 		stub.advance(1)
-		local top, view = goals:GetVerticalScroll(), goals.psViewH
+		-- The whole body can scroll at this height. Express its viewport in
+		-- the same goals-relative coordinates as ItemTop.
+		local scroll, origin = goals, 0
+		if GF.bodyScroll and GF.bodyScroll:IsShown() then
+			scroll = GF.bodyScroll
+			local _, _, _, _, cardY = GF.parts.card:GetPoint(1)
+			local _, _, _, _, goalsY = goals:GetPoint(1)
+			origin = -cardY - goalsY
+		end
+		local top, view = scroll:GetVerticalScroll() - origin, scroll.psView
 		local items, last = GF.CardItems(), nil
 		for i, o in ipairs(items) do if o == line then last = items[i + 1] end end
 		local y = GF.ItemTop(line)
-		emit({ over = goals.psOver, top = top, view = view, y = y, rowY = last and GF.ItemTop(last), rowGoal = last and last.psGoal ~= nil })`);
-	assert.equal(out.over, true, 'the goals area scrolls');
+		emit({ over = scroll.psContent > view + 0.5, top = top, view = view, y = y,
+			rowY = last and GF.ItemTop(last), rowGoal = last and last.psGoal ~= nil })`);
+	assert.equal(out.over, true, 'the viewport has more content to scroll');
 	assert.equal(out.rowGoal, true, 'the opened line has its goal under it');
 	assert.ok(out.y >= out.top - 0.5, `the line is in sight: ${out.y} from ${out.top}`);
 	assert.ok(out.rowY < out.top + out.view, `its goal is in sight: ${out.rowY} in ${out.top}+${out.view}`);
