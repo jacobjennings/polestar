@@ -2104,15 +2104,10 @@ Own.FEED_LOCAL = 300 -- seconds a feeder chain may add to the guide's route
 Own.FEED_OBJECTIVE = 90 -- seconds counted per objective goal (kill, collect, ...)
 Own.feedTried = {} -- guide id -> true: planned this session
 
--- The guides leading to g (their `next` or route choice names it, back
--- FEED_BACK guides, the pack's leveling guides for the character) and their
--- goals for this character: { first = quest -> its nearest accept { id,
--- guide (title), title, d, s, pre, preAll }, goals = quest -> { { id, d, s,
--- step, goal }, ... } }, d the distance back (1: the guide just before).
--- Steps put in by an earlier plan are left out, and so are a dungeon's the
--- character skips (Own.dungeonMayHold). -> index, the guide ids read.
-function Own.feederIndex(g)
-	local idx, read = { first = {}, goals = {} }, {}
+-- The pack's leveling guides leading to g, in order of distance back
+-- (1: the guide just before), up to FEED_BACK guides.
+function Own.feederSources(g)
+	local sources = {}
 	local into = {}
 	for _, h in ipairs(Guides.List()) do
 		if h.pack == g.pack and (h.category == nil or h.category == "Leveling") and Guides.GuideMatches(h, player) then
@@ -2131,34 +2126,48 @@ function Own.feederIndex(g)
 				if fg then
 					seen[from] = true
 					further[#further + 1] = from
-					read[#read + 1] = from
-					local starters = layoutOf(fg).starters
-					for s, step in ipairs(fg.steps) do
-						if not step.feeder and Guides.Matches(step.only, player) and Own.dungeonStepMayHold(step) then
-							for _, goal in ipairs(step.goals) do
-								-- The collect of an item that starts a quest goes with that quest's
-								-- accept (#2494: Margol's Horn before The Horn of the Beast).
-								local starts = starters[goal]
-								local q = goal.quest or (starts and starts.quest)
-								if q and Guides.Matches(goal.only, player) then
-									local list = idx.goals[q]
-									if not list then
-										list = {}
-										idx.goals[q] = list
-									end
-									list[#list + 1] = { id = from, d = d, s = s, step = step, goal = goal, starter = starts ~= nil }
-									if goal.t == "accept" and not idx.first[q] then
-										idx.first[q] = { id = from, guide = fg.title, title = goal.title, d = d, s = s, pre = goal.pre, preAll = goal.preAll }
-									end
-								end
-							end
-						end
-					end
+					sources[#sources + 1] = { id = from, d = d }
 				end
 			end
 		end
 		if #further == 0 then break end
 		frontier = further
+	end
+	return sources
+end
+
+-- The guides leading to g (their `next` or route choice names it, back
+-- FEED_BACK guides, the pack's leveling guides for the character) and their
+-- goals for this character: { first = quest -> its nearest accept { id,
+-- guide (title), title, d, s, pre, preAll }, goals = quest -> { { id, d, s,
+-- step, goal }, ... } }, d the distance back (1: the guide just before).
+-- Steps put in by an earlier plan are left out, and so are a dungeon's the
+-- character skips (Own.dungeonMayHold). -> index, the guide ids read.
+function Own.feederIndex(g)
+	local idx, read = { first = {}, goals = {} }, {}
+	for _, source in ipairs(Own.feederSources(g)) do
+		local from, d = source.id, source.d
+		local fg = Guides.Get(from)
+		read[#read + 1] = from
+		local starters = layoutOf(fg).starters
+		for s, step in ipairs(fg.steps) do
+			if not step.feeder and Guides.Matches(step.only, player) and Own.dungeonStepMayHold(step) then
+				for _, goal in ipairs(step.goals) do
+					-- The collect of an item that starts a quest goes with that quest's
+					-- accept (#2494: Margol's Horn before The Horn of the Beast).
+					local starts = starters[goal]
+					local q = goal.quest or (starts and starts.quest)
+					if q and Guides.Matches(goal.only, player) then
+						local list = idx.goals[q] or {}
+						idx.goals[q] = list
+						list[#list + 1] = { id = from, d = d, s = s, step = step, goal = goal, starter = starts ~= nil }
+						if goal.t == "accept" and not idx.first[q] then
+							idx.first[q] = { id = from, guide = fg.title, title = goal.title, d = d, s = s, pre = goal.pre, preAll = goal.preAll }
+						end
+					end
+				end
+			end
+		end
 	end
 	return idx, read
 end
@@ -2212,8 +2221,8 @@ end
 -- Prove each located goal can be reached from its insertion gap, not just
 -- from some visit before the dependent accept. Earlier shared visits can
 -- keep later steps from using a stop the guide has already left.
-function Own.feedGaps(pointAt, placedAt, steps, U)
-	local last = 0
+function Own.feedGaps(pointAt, placedAt, steps, U, firstGap)
+	local last = firstGap
 	for _, st in ipairs(steps) do
 		local gap = placedAt[st.key]
 		if gap then
@@ -2399,6 +2408,13 @@ function Own.feederPlan(g)
 	local C = Compat()
 	local level = player.level or 1
 	local l = layoutOf(g)
+	local state = ns.CharState()
+	local goneAll = state.gone
+	local goneMine = type(goneAll) == "table" and goneAll[g.id] or nil
+	-- An upgrade can bring a prerequisite back as a feeder only on the
+	-- remaining route. The saved boundary is in the registered guide.
+	local updating = type(state.added) == "table" and state.added[g.id]
+	local resume = not updating and goneMine and not Own.updated(g) and goneMine.resume or 1
 	-- What an update passed behind the player (Own.passAdded) is not the
 	-- guide's: a quest ahead needing it is planned for like one an earlier
 	-- guide gives (its steps are a source, as the guides leading here).
@@ -2552,8 +2568,6 @@ function Own.feederPlan(g)
 	-- g's own places: each step's point (the last one before it for a step
 	-- without one), and its zones; never a skipped dungeon's (Own.dungeonStepMayHold).
 	local zones, pointAt, ptOf, at = {}, {}, {}, nil
-	local goneAll = ns.CharState().gone
-	local goneMine = type(goneAll) == "table" and goneAll[g.id] or nil
 	local keysG = Own.stepKeys(g)
 	for s, step in ipairs(g.steps) do
 		-- A step an update passed is no place the guide goes (Own.passAdded).
@@ -2613,7 +2627,7 @@ function Own.feederPlan(g)
 	local function opens(ch)
 		local n = 0
 		for _, d in ipairs(ch.deps) do
-			if d.worth and d.whole then n = n + 1 end -- an accept another missing root holds opens nothing
+			if d.s >= resume and d.worth and d.whole then n = n + 1 end -- an accept another missing root holds opens nothing
 		end
 		return n
 	end
@@ -2636,10 +2650,13 @@ function Own.feederPlan(g)
 			if mine and local_(mine) then
 				local U = #g.steps + 1
 				for _, d in ipairs(ch.deps) do
-					if d.s < U then U = d.s end
+					if d.s >= resume and d.s < U then U = d.s end
 				end
 				local near, fresh = {}, {}
-				for s = 1, U - 1 do
+				-- A chain for the resume step itself can hold there. A chain
+				-- needed further on starts after the resume step.
+				local firstGap = resume > 1 and math.min(resume, U - 1) or 0
+				for s = math.max(1, firstGap), U - 1 do
 					if ptOf[s] then near[#near + 1] = ptOf[s] end
 				end
 				for _, st in pairs(placed) do
@@ -2652,9 +2669,9 @@ function Own.feederPlan(g)
 					if not placed[st.key] then fresh[#fresh + 1] = st end
 				end
 				local c = Own.feedCost(near, fresh)
-				if c and c <= Own.FEED_LOCAL and Own.feedGaps(pointAt, placedAt, mine, U) then
+				if c and c <= Own.FEED_LOCAL and Own.feedGaps(pointAt, placedAt, mine, U, firstGap) then
 					cost, ch.inserted = cost + c, true
-					local last, prev = 0, nil
+					local last, prev = firstGap, nil
 					for _, st in ipairs(mine) do
 						local p = placed[st.key]
 						if p then
@@ -2842,7 +2859,8 @@ function Own.feederPlan(g)
 	for _, id in ipairs(read or NONE) do
 		if not Engine.TabIds()[id] then Guides.Release(id) end
 	end
-	return { steps = steps, feeders = feeders, hidden = hidden, cost = cost, fromBase = fromBase, legs = legs, onWay = onWay, leftOut = leftOut }
+	return { steps = steps, feeders = feeders, hidden = hidden, cost = cost, fromBase = fromBase, legs = legs, onWay = onWay, leftOut = leftOut,
+		feedersAfterUpdate = resume > 1 }
 end
 
 -- A hand-in of a quest the player carries that g never works (no goal of g
@@ -2958,6 +2976,7 @@ function Own.rebuilt(g, plan)
 	g2.steps, g2.feeders, g2.hidden, g2.feedCost, g2.fromBase, g2.base = plan.steps, plan.feeders, plan.hidden, plan.cost, plan.fromBase, g
 	g2.onWay = next(plan.onWay) and plan.onWay or nil
 	g2.leftOut = next(plan.leftOut) and plan.leftOut or nil
+	g2.feedersAfterUpdate = plan.feedersAfterUpdate
 	local legs = rawget(g, "legs")
 	if type(legs) ~= "table" then legs = Guides.Legs(g.id) end
 	if type(legs) == "table" then
@@ -5283,26 +5302,52 @@ local function anchorStep(added, fromTab)
 		end
 	end
 	local moved = not fromTab and Own.movedIn(guide.id) or NONE
-	local function progress(s)
+	local function progress(s, oldAt)
 		local step = steps[s]
 		if step.only then return false end
 		for g, goal in ipairs(step.goals) do
+			local offer = offered[goal.quest]
+			local offeredHere = offer and offer <= s
+			if oldAt then
+				local was = added.oldOffers[goal.quest]
+				offeredHere = was and was <= Own.stepIn(oldAt, s)
+			end
 			if not goal.only and not goal.optional and isQuestGoal(goal) and goalApplies(goal)
-				and (goal.direct or (goal.quest and offered[goal.quest] and offered[goal.quest] <= s and not moved[goal.quest]))
-				and not (added and Own.goalMoved(added, s, goal)) then
+				and (goal.direct or (offeredHere and not moved[goal.quest]))
+				and (oldAt or not (added and Own.goalMoved(added, s, goal))) then
 				local done, cur = Own.ownDone(s, g, goal)
 				if done or (goal.oi and (cur or 0) > 0) then return true end
 			end
 		end
 		return false
 	end
+	local oldAt = added and added.oldAt
+	local proven = 0
+	if oldAt and logReady then
+		-- A whole step can win the ordered match even when it crossed
+		-- the player's place. Find that place in the saved order first.
+		-- Only steps the save and the new guide share by key are read, so
+		-- progress on a changed step can still put the player further on.
+		local last, at = 0, 0
+		for s = 1, #steps do
+			local k = Own.stepIn(oldAt, s)
+			if k and k > last and not isSkipped(s) and (progress(s, oldAt) or Own.stepIn(added.ticked, s)) then last, at = k, s end
+		end
+		local relocated = {}
+		for s = 1, at - 1 do
+			local k = Own.stepIn(oldAt, s)
+			if k and k > last then relocated[Own.stepKeys(guide)[s]] = true end
+		end
+		added.relocated = relocated
+		proven = at
+	end
 	for _, s in ipairs(fromTab and Own.savedOrder() or NONE) do
-		if progress(s) then return s end
+		if progress(s) then return math.max(s, proven) end
 	end
 	for s = #steps, 1, -1 do
-		if progress(s) then return s end
+		if progress(s) then return math.max(s, proven) end
 	end
-	return 0
+	return proven
 end
 
 -- The loaded guide's steps that a reworked tab's save had (Own.reworkedOrder,
@@ -5670,6 +5715,7 @@ local function place()
 	Own.leftOut[guide.id], Own.leftOutWhy[guide.id] = nil, nil
 	local addedAll = ns.CharState().added
 	local added = type(addedAll) == "table" and addedAll[guide.id] or nil
+	if added and not logReady then return end
 	local fromTab = logReady and Own.logPlaced[guide.id]
 	local anchor = anchorStep(added, fromTab)
 	if fromTab then
@@ -5831,7 +5877,7 @@ local function place()
 		end
 	end
 	-- After an update: its steps behind the player's place pass (Own.passAdded).
-	Own.safely("pass", guide.id, Own.passAdded)
+	Own.safely("pass", guide.id, Own.passAdded, anchor)
 end
 
 -- `skipto` jumps (format 5; docs/GUIDE_FORMAT.md, "Jumps"): the route has
@@ -8301,8 +8347,91 @@ end
 -- holds the first for Own.legacyGoals.
 Own.plannedOld = {}
 Own.PLANNED_MAX_QUESTS = 12
+
+-- Feeder steps keep only the chain's goals, so even their source guide's
+-- full step key may differ. Try the quest subsets of earlier guides'
+-- steps against the remaining saved keys. Legacy rows lack quest links
+-- for non-quest ids, so only their known quest ids can be used.
+function Own.savedFeeders(g, want, left, found, feeders)
+	if not (g.category == nil or g.category == "Leveling") then return end
+	local L, quests, tabs = Own.legacy(), {}, Engine.TabIds()
+	local sources = Own.feederSources(g)
+	local function recover(parts, ids)
+		local bits, n = {}, 0
+		for _, q in pairs(ids) do
+			if not bits[q] then
+				bits[q], n = 2 ^ n, n + 1
+			end
+		end
+		if n > Own.PLANNED_MAX_QUESTS then return end
+		for mask = 1, 2 ^ n - 1 do
+			local out = {}
+			for i, p in ipairs(parts) do
+				local bit = bits[ids[i]]
+				if bit and math.floor(mask / bit) % 2 == 1 then out[#out + 1] = p end
+			end
+			local p = table.concat(out, ",")
+			local key = Own.hash(p)
+			if want[key] and not found[key] then
+				found[key], feeders[key], left = p, true, left - 1
+				if left == 0 then return end
+			end
+		end
+	end
+	for _, source in ipairs(sources) do
+		if left == 0 then return end
+		local fg = Guides.Get(source.id)
+		fg = fg.base or fg
+		local starters = layoutOf(fg).starters
+		for _, step in ipairs(fg.steps) do
+			if left == 0 then break end
+			if not step.feeder and Guides.Matches(step.only, player) then
+				local parts, ids = {}, {}
+				for i, goal in ipairs(step.goals) do
+					parts[i] = Own.goalId(goal)
+					local starter = starters[goal]
+					local q = goal.quest or (starter and starter.quest)
+					if q and Guides.Matches(goal.only, player) then
+						ids[i], quests[tostring(q)] = q, true
+					end
+				end
+				recover(parts, ids)
+			end
+		end
+		if not tabs[source.id] then Guides.Release(source.id) end
+	end
+	if left == 0 then return end
+	-- The earlier guide's released step may have changed too.
+	for _, source in ipairs(sources) do
+		for key, p in pairs(L and L[source.id] or NONE) do
+			if type(key) == "number" and type(p) == "string" then
+				for v, q in (p .. ","):gmatch("(%a+):(%d+),") do
+					if v == "accept" or v == "turnin" or v == "complete" then quests[q] = true end
+				end
+			end
+		end
+	end
+	for _, source in ipairs(sources) do
+		for key, p in pairs(L and L[source.id] or NONE) do
+			if left == 0 then return end
+			if type(key) == "number" and type(p) == "string" then
+				local parts, ids = {}, {}
+				for part in (p .. ","):gmatch("([^,]*),") do
+					local v, q = part:match("^(%a+):(%d+)$")
+					parts[#parts + 1] = part
+					if quests[q] and (QUEST_VERBS[v] or v == "kill" or v == "collect"
+						or v == "interact" or v == "use" or v == "talk") then
+						ids[#parts] = q
+					end
+				end
+				recover(parts, ids)
+			end
+		end
+	end
+end
+
 function Own.plannedSteps(g, map, old)
-	local found, now = {}, {}
+	local found, now, feeders = {}, {}, {}
 	local base = g.base or g
 	local L = Own.legacy()
 	local listed = L and L[g.id] or NONE
@@ -8321,7 +8450,7 @@ function Own.plannedSteps(g, map, old)
 			want[key], left = true, left + 1
 		end
 	end
-	if left == 0 then return found, now end
+	if left == 0 then return found, now, feeders end
 	-- The released steps, the guide's own first; the quests they name.
 	local sources, quests = {}, {}
 	for _, p in ipairs(Own.stepParts(base)) do sources[#sources + 1] = { p = p, now = true } end
@@ -8360,13 +8489,14 @@ function Own.plannedSteps(g, map, old)
 					local key = Own.hash(p)
 					if want[key] and not found[key] then
 						found[key], now[key], left = p, src.now, left - 1
-						if left == 0 then return found, now end
+						if left == 0 then return found, now, feeders end
 					end
 				end
 			end
 		end
 	end
-	return found, now
+	Own.savedFeeders(g, want, left, found, feeders)
+	return found, now, feeders
 end
 
 -- Old step -> new step, and old goal (step, index) -> new (step, index), for
@@ -8571,6 +8701,10 @@ local function checkShape(g)
 		-- back and restores it by kept steps alone.
 		local upgrade = type(old) == "table" and Own.updated(g)
 		local snap = upgrade and Own.snapState(g.id)
+		if upgrade then
+			local gone = type(s.gone) == "table" and s.gone[g.id]
+			if gone then gone.resume = nil end
+		end
 		if not upgrade or not Own.safely("mapping", g.id, function()
 			-- The save's steps as planned for the character, read as released
 			-- steps with quests left out (Own.plannedSteps).
@@ -8642,7 +8776,7 @@ function Own.noteAdded(g, map, old)
 	for j, key in ipairs(Own.stepKeys(g)) do
 		if not kept[j] and not hereAt[key] then hereAt[key] = j end
 	end
-	local had, upTo, prev, changed, unknown, keptHas, inChanged = {}, {}, 0, {}, {}, {}, {}
+	local had, upTo, prev, changed, unknown, keptHas, inChanged, oldOffers = {}, {}, 0, {}, {}, {}, {}, {}
 	for k = 1, #old do
 		local list, at, last
 		if map[k] then
@@ -8672,6 +8806,8 @@ function Own.noteAdded(g, map, old)
 			end
 		end
 		for _, x in ipairs(list or NONE) do
+			local q = tonumber(x:match("^accept:(%d+)$"))
+			if q and not oldOffers[q] then oldOffers[q] = k end
 			if not had[x] or at < had[x] then had[x] = at end
 			if not upTo[x] or last > upTo[x] then upTo[x] = last end
 			if map[k] then
@@ -8705,6 +8841,8 @@ function Own.noteAdded(g, map, old)
 	if not s.passedBefore[g.id] then
 		s.passedBefore[g.id] = { gone = type(s.gone) == "table" and Own.deepCopy(s.gone[g.id]) or nil, behind = type(s.behind) == "table" and s.behind[g.id] or nil }
 	end
+	local before = s.passedBefore[g.id].gone
+	if before then before.resume = nil end
 	Own.carryGone(g, s.passedBefore[g.id], old, changed, parts)
 	local mine = s.added[g.id] or {}
 	local keys = Own.stepKeys(g)
@@ -8770,9 +8908,25 @@ function Own.noteAdded(g, map, old)
 	-- among the save's; the plan at this point may not have it yet, before the
 	-- quest log is in): Stranglethorn 40-50's Grom'gol feeder, where the
 	-- player stood (#2350).
-	local savedKeys = {}
-	for _, key in ipairs(old) do savedKeys[key] = true end
-	mine.savedKeys = savedKeys
+	local savedKeys, oldAt, ticked, at, counts = {}, {}, {}, {}, {}
+	for k, key in ipairs(old) do
+		oldAt[key] = not savedKeys[key] and k or nil
+		savedKeys[key] = true
+	end
+	for j, key in ipairs(keys) do at[key], counts[key] = j, (counts[key] or 0) + 1 end
+	for key in pairs(oldAt) do
+		if counts[key] ~= 1 then oldAt[key] = nil end
+	end
+	for k, v in pairs(s.manual[g.id] or NONE) do
+		if v == "tick" and type(k) == "string" then
+			local index, gi = k:match("^(%d+):(%d+)$")
+			local key = old[tonumber(index)]
+			local step = key and oldAt[key] and g.steps[at[key]]
+			local goal = step and step.goals[tonumber(gi)]
+			if goal and not (step.only or goal.only or goal.optional) then ticked[key] = true end
+		end
+	end
+	mine.savedKeys, mine.oldAt, mine.oldOffers, mine.ticked = savedKeys, oldAt, oldOffers, ticked
 	s.added[g.id] = mine
 end
 
@@ -8858,6 +9012,7 @@ end
 -- added (`added`, Own.noteAdded) or comes with a feeder step it added.
 function Own.goalAdded(added, j, goal)
 	if Own.feederAdded(added, j) then return true end
+	if Own.stepIn(added.relocated, j) then return true end
 	local e = Own.stepIn(added, j)
 	if e == true then return true end
 	local v = type(e) == "table" and e[Own.goalId(goal)]
@@ -8923,14 +9078,12 @@ Own.goneCache = setmetatable({}, { __mode = "k" })
 -- and drops of it only a step at or after the player's place in the new
 -- guide whose quest work is open there and whose quest is not handed in
 -- (Own.backInPlay).
-function Own.passAdded()
+function Own.passAdded(anchor)
 	local s = ns.CharState()
 	local added = type(s.added) == "table" and s.added[guide.id]
 	if not added then return end
-	-- Worked out afresh while the note lasts, from what earlier updates
-	-- passed (CharState().passedBefore, set aside by Own.noteAdded): before
-	-- the quest log is in, quests carried and travel done are not known yet
-	-- (a pass then is provisional; the one with the log in decides).
+	-- Apply this update on top of the earlier passes (CharState().passedBefore,
+	-- set aside by Own.noteAdded). Placement waits for the quest log.
 	local id = guide.id
 	local before = type(s.passedBefore) == "table" and s.passedBefore[id] or nil
 	if type(s.gone) ~= "table" then s.gone = {} end
@@ -8940,9 +9093,13 @@ function Own.passAdded()
 	Own.goneGen = Own.goneGen + 1
 	local C, steps = Compat(), guide.steps
 	local sk = skippedFor(guide.id)
+	local keys = Own.stepKeys(guide)
+	local function passedTravel(j)
+		return j < anchor and added.savedKeys and added.savedKeys[keys[j]] and Own.writtenTravel(steps[j]) ~= nil
+	end
 	local P = #steps + 1
 	for j = 1, #steps do
-		if stepApplies(steps[j]) and not (sk and sk[j]) and not stepDone(j) then
+		if stepApplies(steps[j]) and not (sk and sk[j]) and not stepDone(j) and not passedTravel(j) then
 			local holds = false
 			for g, goal in ipairs(steps[j].goals) do
 				if Own.holds(j, goal) and goalApplies(goal) and not unavailableFor(goal) and not goalDone(j, g, goal)
@@ -8961,7 +9118,7 @@ function Own.passAdded()
 	-- there in the old guide too: the player's place is still that step
 	-- (Western Plaguelands' Layo Starstrike, moved before Cenarion Hold).
 	for j = 1, P - 1 do
-		local e = not steps[j].feeder and Own.stepIn(added, j)
+		local e = not steps[j].feeder and not passedTravel(j) and not Own.stepIn(added.relocated, j) and Own.stepIn(added, j)
 		if type(e) == "table" and stepApplies(steps[j]) and not (sk and sk[j]) and not stepDone(j) then
 			local holds = false
 			for g, goal in ipairs(steps[j].goals) do
@@ -8989,7 +9146,6 @@ function Own.passAdded()
 		return goal.t ~= "accept" and isQuestGoal(goal) and C.IsOnQuest(goal.quest) and not later[goal.quest] and not goalDone(j, g, goal)
 	end
 	local gone, behind = {}, {}
-	local keys = Own.stepKeys(guide)
 	local function note(j, entry)
 		gone[keys[j]] = entry
 		local bk = Own.baseKey(guide, j)
@@ -8998,7 +9154,18 @@ function Own.passAdded()
 	for j = 1, P - 1 do
 		local step = steps[j]
 		if Guides.Matches(step.only, player) then
-			local e = (Own.feederAdded(added, j) and true) or Own.stepIn(added, j)
+			local travel = passedTravel(j)
+			if travel and stepApplies(step) and not (sk and sk[j]) then
+				-- Several walks in the same zone can have the same key.
+				-- Latch this visit by position so a later one still holds.
+				for g, goal in ipairs(step.goals) do
+					if Own.holds(j, goal) and goalApplies(goal) and not goalDone(j, g, goal) then
+						manualFor(id, true)[Own.key(j, g)] = true
+					end
+				end
+			end
+			local e = not travel and (Own.feederAdded(added, j)
+				or Own.stepIn(added.relocated, j) or Own.stepIn(added, j))
 			if e then
 				-- What of it the player has done (the quest taken or handed in)
 				-- shows done (#2350): a step passes whole only while work of it
@@ -9040,6 +9207,20 @@ function Own.passAdded()
 			all[k] = e
 		end
 	end
+	if next(gone) then
+		local base, fromBase = guide.base or guide, guide.fromBase
+		local resume = P
+		if fromBase then
+			resume = #base.steps + 1
+			for b = 1, #base.steps do
+				if fromBase[b] and fromBase[b] >= P then
+					resume = b
+					break
+				end
+			end
+		end
+		all.resume = resume > 1 and resume or nil
+	end
 	local carried = s.behind[id] or {}
 	for q in pairs(carried) do
 		if later[q] then carried[q] = nil end
@@ -9048,14 +9229,12 @@ function Own.passAdded()
 	s.gone[id] = next(all) and all or nil
 	s.behind[id] = next(carried) and carried or nil
 	Own.goneGen = Own.goneGen + 1
-	if logReady then
-		s.added[id] = nil
-		if type(s.passedBefore) == "table" then s.passedBefore[id] = nil end
-		-- A quest ahead that needed what this update passed: planned again
-		-- (Own.replan).
-		if next(gone) then
-			ns.After(0, function() Own.safely("replan", id, Own.replan, id) end)
-		end
+	s.added[id] = nil
+	if type(s.passedBefore) == "table" then s.passedBefore[id] = nil end
+	-- A quest ahead that needed what this update passed: planned again
+	-- (Own.replan).
+	if next(gone) then
+		ns.After(0, function() Own.safely("replan", id, Own.replan, id) end)
 	end
 end
 
@@ -9165,7 +9344,8 @@ function Own.goneOf()
 			for j, st in ipairs(guide.steps) do
 				-- A passed step the plan brought back on the way (Own.goneSource)
 				-- is the guide's again, though it carries the same goals.
-				local e = st.feeder ~= guide.id and Own.stepIn(mine, j) or nil
+				local putBack = st.feeder and (st.feeder == guide.id or guide.feedersAfterUpdate)
+				local e = not putBack and Own.stepIn(mine, j) or nil
 				if e == true then
 					set[st] = true
 				elseif type(e) == "table" then
@@ -9205,14 +9385,17 @@ function Own.reworked(g)
 	local old = type(s.stepKeys) == "table" and s.stepKeys[g.id]
 	if not stored or stored == shapeOf(g) or type(old) ~= "table" or #old == 0 then return false end
 	if not Own.updated(g) then return false end
-	local kept = 0
+	local kept, count = 0, #old
 	local map = Own.matchSteps(old, Own.stepKeys(g))
 	for _ in pairs(map) do kept = kept + 1 end
-	local ok, _, now = pcall(Own.plannedSteps, g, map, old)
+	local ok, _, now, feeders = pcall(Own.plannedSteps, g, map, old)
 	for k, key in ipairs(old) do
-		if ok and not map[k] and now[key] then kept = kept + 1 end
+		if ok and not map[k] then
+			if now[key] then kept = kept + 1 end
+			if feeders[key] then count = count - 1 end
+		end
 	end
-	return kept * 2 < #old
+	return kept * 2 < count
 end
 
 -- The steps of guide g that the save's steps are, in the save's order
@@ -11197,7 +11380,9 @@ local function evaluateLoaded(active)
 	if not gate and Own.settlePending(wasComputed, computed) then computed = computeCurrent() end
 	-- Placed once the quest log could be read (it can lag PLAYER_LOGIN).
 	local wasPlacing = placing
-	if placing and (logReady or GetTime() >= placing) then placing = nil end
+	local added = ns.CharState().added
+	local waitingForUpdate = placing and not logReady and type(added) == "table" and added[guide.id]
+	if placing and (logReady or (not waitingForUpdate and GetTime() >= placing)) then placing = nil end
 	local placed = wasPlacing and not placing
 	-- A quest the route had passed left the log: the live step stays and the
 	-- window asks whether to go back for it (Own.holdLost), never silently.
@@ -11212,16 +11397,16 @@ local function evaluateLoaded(active)
 	-- the steps that passes stored in turn, until nothing more is stored:
 	-- never a step left with nothing to do, held until some event comes.
 	local passed = (computed or #guide.steps + 1) - 1
-	local stored = passed > passedUpTo and latchPassed(passedUpTo + 1, passed)
-	stored = Own.latchCaughtUp(passed) or stored
-	passedUpTo = passed
+	local stored = not waitingForUpdate and passed > passedUpTo and latchPassed(passedUpTo + 1, passed)
+	if not waitingForUpdate then stored = Own.latchCaughtUp(passed) or stored end
+	if not waitingForUpdate then passedUpTo = passed end
 	while stored and not gate do
 		computed = computeCurrent()
 		passed = (computed or #guide.steps + 1) - 1
 		stored = passed > passedUpTo and latchPassed(passedUpTo + 1, passed)
 		passedUpTo = passed
 	end
-	if computed then
+	if not waitingForUpdate and computed then
 		sawIncomplete = true
 		Own.startWaits(computed)
 	end
@@ -11232,21 +11417,27 @@ local function evaluateLoaded(active)
 	-- transient goals latched like any step the route moves past. A step
 	-- hidden from the character (a saved view from before #942, an along
 	-- step) gives way to the next one they can look at.
+	-- While an upgraded guide waits for the quest log (Own.passAdded has not
+	-- run yet), keep its remapped view and saved done state intact so
+	-- unpassed update goals cannot drop or flip it before QUEST_LOG_UPDATE.
 	local oldPin = pin
-	if pin and guide.steps[pin] and Own.numbersOf(guide).hidden[pin] then
-		local s = pin
-		repeat s = nextApplicable(s) until not s or Own.lookable(s)
-		pin = s
-	end
-	if pin and ((computed and pin == computed) or not Own.lookable(pin)) then pin = nil end
-	if pin then
-		local done = stepDone(pin)
-		if done and not pinDone then
-			latchPassed(pin, pin)
-			pin = nextOpen(pin, (computed and computed > pin) and computed or nil)
-			pinDone = pin and stepDone(pin) or nil
-		else
-			pinDone = done
+	if pin and not guide.steps[pin] then pin = nil end
+	if not waitingForUpdate then
+		if pin and Own.numbersOf(guide).hidden[pin] then
+			local s = pin
+			repeat s = nextApplicable(s) until not s or Own.lookable(s)
+			pin = s
+		end
+		if pin and ((computed and pin == computed) or not Own.lookable(pin)) then pin = nil end
+		if pin then
+			local done = stepDone(pin)
+			if done and not pinDone then
+				latchPassed(pin, pin)
+				pin = nextOpen(pin, (computed and computed > pin) and computed or nil)
+				pinDone = pin and stepDone(pin) or nil
+			else
+				pinDone = done
+			end
 		end
 	end
 
@@ -11255,8 +11446,10 @@ local function evaluateLoaded(active)
 	-- Bag-count goals already met in the step about to be (or still) current
 	-- stay met for the rest of it, even if the items get used up (crafted,
 	-- handed in) before the step's other goals are done.
-	if newCurrent then latchInStep(newCurrent, newCurrent == computed) end
-	if pin and computed then latchInStep(computed, true) end
+	if not waitingForUpdate then
+		if newCurrent then latchInStep(newCurrent, newCurrent == computed) end
+		if pin and computed then latchInStep(computed, true) end
+	end
 	-- Quests passed over as unavailable (not offered at the giver, or closed
 	-- for good) are said, never silently: when the live step moves past its
 	-- step, and when the step looked at follows forward past its own. While
@@ -11322,7 +11515,7 @@ local function evaluateLoaded(active)
 	end
 
 	-- A skip that left the rest out is no completion (Engine.SkippedOut).
-	if not current and not Engine.SkippedOut() then
+	if not waitingForUpdate and not current and not Engine.SkippedOut() then
 		local id = guide.id
 		if not completedFired[id] then
 			completedFired[id] = true

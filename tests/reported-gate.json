@@ -1726,7 +1726,13 @@
 			{ "node": "tests/guides-reported.test.js", "test": "Trek to Ashenvale (#1089, #1811): Sentinel Selarin comes and goes; her quest never holds a step and is offered again after the escort" }
 		] },
 		"3464": { "tests": [
-			{ "cargo": "forge-addontest", "target": "addontest", "file": "rust/crates/forge-addontest/tests/addontest/engine-upgrade.rs", "test": "work_of_a_quest_the_update_moved_before_the_player_never_reads_as_their_place_3464" }
+			{ "cargo": "forge-addontest", "target": "addontest", "file": "rust/crates/forge-addontest/tests/addontest/engine-upgrade.rs", "test": "work_of_a_quest_the_update_moved_before_the_player_never_reads_as_their_place_3464" },
+			{ "cargo": "forge-addontest", "target": "addontest", "file": "rust/crates/forge-addontest/tests/addontest/engine-upgrade.rs", "test": "a_step_moved_behind_saved_progress_passes_even_when_the_ordered_match_kept_it_3464" },
+			{ "cargo": "forge-addontest", "target": "addontest", "file": "rust/crates/forge-addontest/tests/addontest/engine-upgrade.rs", "test": "a_replanned_feeder_opens_the_pickup_from_the_remaining_route_3464" }
+		] },
+		"3465": { "tests": [
+			{ "cargo": "forge-addontest", "target": "addontest", "file": "rust/crates/forge-addontest/tests/addontest/engine-upgrade.rs", "test": "a_completed_feeder_subset_in_the_save_does_not_hide_an_update_s_changes_3465" },
+			{ "cargo": "forge-addontest", "target": "addontest", "file": "rust/crates/forge-addontest/tests/addontest/engine-upgrade.rs", "test": "travel_behind_saved_progress_passes_even_when_the_hand_in_after_it_is_open_3465" }
 		] },
 		"3609": { "tests": [
 			{ "cargo": "forge-addontest", "target": "addontest", "file": "rust/crates/forge-addontest/tests/addontest/dungeons-pickup.rs", "test": "the_hall_of_thanes_takes_the_dun_morogh_part_first_on_the_way_in_3609" }
